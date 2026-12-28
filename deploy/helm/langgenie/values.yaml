@@ -1,0 +1,87 @@
+# Postgres, RabbitMQ and object storage are not in the chart: bring your own.
+
+# A Secret you create, with these keys: DATABASE_URL, BUS_URL, S3_ACCESS_KEY, S3_SECRET_KEY,
+# INTERNAL_TOKEN, and HF_TOKEN if a model needs it. The worker gets only BUS_URL.
+existingSecret: langgenie
+
+storage:
+  endpoint: ""      # where the gateway reaches object storage, such as https://s3.ap-south-1.amazonaws.com
+  signEndpoint: ""  # where workers reach it, if that's different
+  bucket: langgenie
+  region: us-east-1
+
+images:
+  gateway: langgenie-gateway # put your registry in front
+  worker: langgenie-worker
+  model: langgenie-model
+  tag: latest
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+# Which models run. The worker and the model server both read these.
+speech:
+  url: ""        # empty: the model server below, or vLLM when it's enabled
+  model: auro/whisper-cli-small-or
+  revision: ""
+  language: ""
+  baseModel: ""
+  chunkMinSeconds: 6
+  chunkMaxSeconds: 10
+translation:
+  mode: cascade  # or direct
+  url: ""        # empty: the model server below
+  model: facebook/nllb-200-distilled-600M
+  sourceLang: ory_Orya
+  targetLang: eng_Latn
+
+gateway:
+  replicas: 2
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { memory: 512Mi }
+  # Only /v1 is routed. /app/v1 is for the web server, inside the cluster.
+  ingress:
+    enabled: false
+    className: ""
+    host: api.example.com
+    tlsSecret: ""
+    annotations: {} # allow 26 MB bodies and 130-second responses, and don't buffer event streams
+
+worker:
+  replicas: 1    # when KEDA doesn't decide
+  concurrency: 2
+  batchConcurrency: 1
+  resources:
+    requests: { cpu: 200m, memory: 256Mi }
+    limits: { memory: 1Gi }
+  # Workers by queue length. Needs KEDA in the cluster.
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 8
+    waitingJobsPerWorker: 2
+    waitingBatchJobsPerWorker: 10
+    scaleDownAfterSeconds: 300
+
+# The bundled model server. One replica: it runs one request at a time and holds the models in
+# memory. For more, use vLLM.
+model:
+  enabled: true
+  cacheSize: 20Gi # downloaded models
+  storageClassName: ""
+  nodeSelector: {}
+  tolerations: []
+  resources: # on a GPU node, add nvidia.com/gpu: 1 to the limits
+    requests: { cpu: "1", memory: 4Gi }
+    limits: { memory: 8Gi }
+
+# The speech model on vLLM, as a KServe InferenceService. Needs KServe and a GPU node.
+vllm:
+  enabled: false
+  image: "" # vLLM with its audio extra: build infra/vllm.Dockerfile
+  args: []
+  nodeSelector: {}
+  tolerations: []
+  resources:
+    requests: { cpu: "2", memory: 8Gi }
+    limits: { memory: 16Gi, nvidia.com/gpu: "1" }

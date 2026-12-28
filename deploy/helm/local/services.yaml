@@ -1,0 +1,81 @@
+# Postgres, RabbitMQ and MinIO for trying the chart on kind or k3s. One pod each, throwaway data
+# and well-known passwords: not for anything else.
+apiVersion: v1
+kind: Secret
+metadata: { name: langgenie }
+stringData:
+  DATABASE_URL: postgres://langgenie:langgenie@postgres:5432/langgenie
+  # with the namespace: KEDA reads this too, from its own
+  BUS_URL: amqp://langgenie:langgenie@rabbitmq.default:5672/
+  S3_ACCESS_KEY: langgenie
+  S3_SECRET_KEY: langgenie-secret
+  INTERNAL_TOKEN: dev-internal-token
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: postgres }
+spec:
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - { name: POSTGRES_USER, value: langgenie }
+            - { name: POSTGRES_PASSWORD, value: langgenie }
+          readinessProbe: { exec: { command: [pg_isready, -U, langgenie] }, periodSeconds: 3 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres }
+spec: { selector: { app: postgres }, ports: [{ port: 5432 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: rabbitmq }
+spec:
+  selector: { matchLabels: { app: rabbitmq } }
+  template:
+    metadata: { labels: { app: rabbitmq } }
+    spec:
+      enableServiceLinks: false # RABBITMQ_* variables would be read as settings
+      containers:
+        - name: rabbitmq
+          image: rabbitmq:4-management-alpine
+          env:
+            - { name: RABBITMQ_DEFAULT_USER, value: langgenie }
+            - { name: RABBITMQ_DEFAULT_PASS, value: langgenie }
+          # not rabbitmq-diagnostics: run as root before the server is up, it creates the Erlang
+          # cookie, and the server then can't read it
+          readinessProbe: { tcpSocket: { port: 5672 }, periodSeconds: 3 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: rabbitmq }
+spec: { selector: { app: rabbitmq }, ports: [{ port: 5672 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: minio }
+spec:
+  selector: { matchLabels: { app: minio } }
+  template:
+    metadata: { labels: { app: minio } }
+    spec:
+      containers:
+        - name: minio
+          image: cgr.dev/chainguard/minio:latest
+          args: [server, /data]
+          env:
+            - { name: MINIO_ROOT_USER, value: langgenie }
+            - { name: MINIO_ROOT_PASSWORD, value: langgenie-secret }
+          volumeMounts: [{ name: data, mountPath: /data }]
+      securityContext: { fsGroup: 65532 }
+      volumes: [{ name: data, emptyDir: {} }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: minio }
+spec: { selector: { app: minio }, ports: [{ port: 9000 }] }

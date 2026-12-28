@@ -1,0 +1,11 @@
+# For kind or k3s, with the services in services.yaml and images loaded from this machine.
+storage:
+  endpoint: http://minio:9000
+images:
+  tag: local
+  pullPolicy: Never
+model:
+  cacheSize: 10Gi
+  resources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { memory: 6Gi }

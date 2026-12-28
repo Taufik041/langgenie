@@ -1,0 +1,88 @@
+# langgenie on one server: the gateway, Postgres, RabbitMQ and object storage. Add
+# docker-compose.worker.yml for the worker and the model server, here or on a GPU machine.
+#
+#   cd deploy/compose
+#   cp .env.example .env          # fill it in; COMPOSE_FILE there says which files run here
+#   docker compose up -d --build
+#
+# Nothing is published on a public interface. Put a reverse proxy with TLS in front of the
+# gateway and forward only /v1 (docs/deploy.md).
+name: langgenie-prod
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  postgres:
+    <<: *service
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: langgenie
+      POSTGRES_DB: langgenie
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langgenie"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  rabbitmq:
+    <<: *service
+    image: rabbitmq:4-alpine
+    hostname: rabbitmq # the data directory is named after it: keep it stable
+    environment:
+      RABBITMQ_DEFAULT_USER: langgenie
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set it in .env}
+    ports:
+      # for a worker on another machine: a private address only, never 0.0.0.0
+      - "${PRIVATE_BIND:-127.0.0.1}:5672:5672"
+    volumes:
+      - rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      # as rabbitmq: run as root before the server is up, it creates a cookie the server can't read
+      test: ["CMD", "su-exec", "rabbitmq", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+
+  minio:
+    <<: *service
+    image: cgr.dev/chainguard/minio:latest
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: langgenie
+      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD:?set it in .env}
+    ports:
+      # signed audio URLs point here for a worker on another machine
+      - "${PRIVATE_BIND:-127.0.0.1}:9000:9000"
+    volumes:
+      - minio:/data
+
+  gateway:
+    <<: *service
+    image: langgenie-gateway:${TAG:-latest}
+    build: { context: ../.., dockerfile: infra/gateway.Dockerfile }
+    environment:
+      DATABASE_URL: postgres://langgenie:${POSTGRES_PASSWORD}@postgres:5432/langgenie
+      BUS_URL: amqp://langgenie:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      S3_ENDPOINT: http://minio:9000
+      S3_SIGN_ENDPOINT: ${S3_SIGN_ENDPOINT:-http://minio:9000}
+      S3_ACCESS_KEY: langgenie
+      S3_SECRET_KEY: ${MINIO_PASSWORD}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set it in .env}
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    stop_grace_period: 130s # requests that are waiting for a result get it
+
+volumes:
+  postgres:
+  rabbitmq:
+  minio:

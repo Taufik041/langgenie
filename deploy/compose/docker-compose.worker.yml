@@ -1,0 +1,52 @@
+# The worker and the model server. They need to reach only RabbitMQ and the audio URLs, so this
+# file also runs by itself on a GPU machine: set BUS_URL there to the server's private address.
+name: langgenie-prod
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  worker:
+    <<: *service
+    image: langgenie-worker:${TAG:-latest}
+    build: { context: ../.., dockerfile: infra/worker.Dockerfile }
+    environment:
+      BUS_URL: ${BUS_URL:-amqp://langgenie:${RABBITMQ_PASSWORD:-}@rabbitmq:5672/}
+      ASR_URL: ${ASR_URL:-http://model:9000/v1}
+      ASR_MODEL: ${ASR_MODEL:?set it in .env}
+      ASR_REVISION: ${ASR_REVISION:-}
+      ASR_LANGUAGE: ${ASR_LANGUAGE:-}
+      TRANSLATE_MODE: ${TRANSLATE_MODE:-cascade}
+      MT_URL: ${MT_URL:-http://model:9000/v1}
+      MT_MODEL: ${MT_MODEL:-}
+      MT_SOURCE_LANG: ${MT_SOURCE_LANG:-}
+      MT_TARGET_LANG: ${MT_TARGET_LANG:-}
+      CHUNK_MIN_SECONDS: ${CHUNK_MIN_SECONDS:-}
+      CHUNK_MAX_SECONDS: ${CHUNK_MAX_SECONDS:-}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-}
+      WORKER_BATCH_CONCURRENCY: ${WORKER_BATCH_CONCURRENCY:-}
+    stop_grace_period: 10m # it finishes the jobs it has
+
+  model:
+    <<: *service
+    image: langgenie-model:${TAG:-latest}
+    build:
+      context: ../..
+      dockerfile: infra/model.Dockerfile
+      args:
+        TORCH_INDEX: ${TORCH_INDEX:-https://download.pytorch.org/whl/cpu}
+    environment:
+      ASR_MODEL: ${ASR_MODEL}
+      ASR_REVISION: ${ASR_REVISION:-}
+      ASR_BASE_MODEL: ${ASR_BASE_MODEL:-}
+      MT_MODEL: ${MT_MODEL:-}
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - models:/cache
+      - ../../models:/models:ro # for ASR_MODEL=/models/<folder>
+
+volumes:
+  models:

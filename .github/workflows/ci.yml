@@ -1,0 +1,88 @@
+# Tests, lint, image builds and the chart, on every push to main and every pull request.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: gateway/go.mod
+          cache-dependency-path: gateway/go.sum
+      - name: gofmt
+        working-directory: gateway
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: modules (checked against go.sum)
+        working-directory: gateway
+        run: go mod verify
+      - name: Postgres, RabbitMQ and MinIO
+        run: scripts/dev_up.sh
+      - name: vet and test
+        working-directory: gateway
+        run: go vet ./... && go test -race -count=1 ./...
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            worker/requirements.txt
+            model/requirements.txt
+            requirements-dev.txt
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+      - run: pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.6"
+      - run: pip install -r worker/requirements.txt -r model/requirements.txt -r requirements-dev.txt
+      - run: ruff check .
+      - run: pytest -q
+
+  images:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        image: [gateway, worker, model]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/${{ matrix.image }}.Dockerfile
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,scope=${{ matrix.image }},mode=max
+
+  deploy-files:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: chart
+        run: |
+          helm lint --strict deploy/helm/langgenie -f deploy/helm/local/values.yaml
+          helm template langgenie deploy/helm/langgenie -f deploy/helm/local/values.yaml \
+            --set worker.autoscaling.enabled=true --set gateway.ingress.enabled=true \
+            --set vllm.enabled=true --set vllm.image=vllm >/dev/null
+      - name: compose files
+        run: |
+          docker compose config -q
+          cd deploy/compose
+          export POSTGRES_PASSWORD=x RABBITMQ_PASSWORD=x MINIO_PASSWORD=x INTERNAL_TOKEN=x ASR_MODEL=x
+          docker compose -f docker-compose.yml -f docker-compose.worker.yml -f docker-compose.gpu.yml config -q
+          docker compose -f docker-compose.worker.yml config -q

@@ -1,0 +1,9 @@
+# Gives the model server the machine's NVIDIA GPU (needs the NVIDIA Container Toolkit). Set
+# TORCH_INDEX in .env to a CUDA build of PyTorch as well.
+services:
+  model:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - { driver: nvidia, count: 1, capabilities: [gpu] }

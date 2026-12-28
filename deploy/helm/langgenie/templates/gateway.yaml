@@ -1,0 +1,105 @@
+{{- $name := printf "%s-gateway" (include "langgenie.name" .) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "langgenie.labels" (list . "gateway") | nindent 4 }}
+spec:
+  replicas: {{ .Values.gateway.replicas }}
+  selector:
+    matchLabels: {{- include "langgenie.selector" (list . "gateway") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "langgenie.labels" (list . "gateway") | nindent 8 }}
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "9090" }
+    spec:
+      {{- include "langgenie.pullSecrets" . | nindent 6 }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 140 # requests that are waiting for a result get it
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: gateway
+          image: {{ .Values.images.gateway }}:{{ .Values.images.tag }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            - { name: S3_ENDPOINT, value: {{ required "set storage.endpoint" .Values.storage.endpoint | quote }} }
+            - { name: S3_SIGN_ENDPOINT, value: {{ .Values.storage.signEndpoint | quote }} }
+            - { name: S3_BUCKET, value: {{ .Values.storage.bucket | quote }} }
+            - { name: S3_REGION, value: {{ .Values.storage.region | quote }} }
+            {{- include "langgenie.secretEnv" (list . "DATABASE_URL" "BUS_URL" "S3_ACCESS_KEY" "S3_SECRET_KEY" "INTERNAL_TOKEN") | nindent 12 }}
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: ops, containerPort: 9090 }
+          # starting includes waiting for Postgres and migrating it
+          startupProbe:
+            httpGet: { path: /healthz, port: ops }
+            periodSeconds: 3
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: { path: /healthz, port: ops }
+          readinessProbe:
+            httpGet: { path: /readyz, port: ops }
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources: {{- toYaml .Values.gateway.resources | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            {{- include "langgenie.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: { sizeLimit: 5Gi } } # uploads, on their way to object storage
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "langgenie.labels" (list . "gateway") | nindent 4 }}
+spec:
+  selector: {{- include "langgenie.selector" (list . "gateway") | nindent 4 }}
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels: {{- include "langgenie.labels" (list . "gateway") | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "langgenie.selector" (list . "gateway") | nindent 6 }}
+{{- with .Values.gateway.ingress }}
+{{- if .enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+  labels: {{- include "langgenie.labels" (list $ "gateway") | nindent 4 }}
+  {{- with .annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .tlsSecret }}
+  tls:
+    - { hosts: [{{ $.Values.gateway.ingress.host | quote }}], secretName: {{ . }} }
+  {{- end }}
+  rules:
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend: { service: { name: {{ $name }}, port: { name: http } } }
+{{- end }}
+{{- end }}

@@ -1,0 +1,93 @@
+{{- if .Values.model.enabled }}
+{{- $name := printf "%s-model" (include "langgenie.name" .) }}
+{{- /* it loads only what it serves: with another speech server, just the translation model */}}
+{{- $speech := not (or .Values.speech.url .Values.vllm.enabled) }}
+{{- $text := and (eq .Values.translation.mode "cascade") (not .Values.translation.url) }}
+{{- if not (or $speech $text) }}{{ fail "the model server has nothing to serve: set model.enabled=false" }}{{ end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "langgenie.labels" (list . "model") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: { type: Recreate } # the volume and the memory are one server's
+  selector:
+    matchLabels: {{- include "langgenie.selector" (list . "model") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "langgenie.labels" (list . "model") | nindent 8 }}
+    spec:
+      {{- include "langgenie.pullSecrets" . | nindent 6 }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      {{- with .Values.model.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.model.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: model
+          image: {{ .Values.images.model }}:{{ .Values.images.tag }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            {{- if $speech }}
+            - { name: ASR_MODEL, value: {{ .Values.speech.model | quote }} }
+            - { name: ASR_REVISION, value: {{ .Values.speech.revision | quote }} }
+            - { name: ASR_BASE_MODEL, value: {{ .Values.speech.baseModel | quote }} }
+            {{- end }}
+            {{- if $text }}
+            - { name: MT_MODEL, value: {{ .Values.translation.model | quote }} }
+            {{- end }}
+            - name: HF_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ .Values.existingSecret }}, key: HF_TOKEN, optional: true } }
+          ports:
+            - { name: http, containerPort: 9000 }
+          startupProbe: # the first start downloads the models
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 360
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            timeoutSeconds: 10
+            failureThreshold: 6
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            timeoutSeconds: 10
+          resources: {{- toYaml .Values.model.resources | nindent 12 }}
+          securityContext: {{- include "langgenie.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - { name: models, mountPath: /cache }
+      volumes:
+        - name: models
+          persistentVolumeClaim: { claimName: {{ $name }} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "langgenie.labels" (list . "model") | nindent 4 }}
+spec:
+  selector: {{- include "langgenie.selector" (list . "model") | nindent 4 }}
+  ports:
+    - { name: http, port: 9000, targetPort: http }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  labels: {{- include "langgenie.labels" (list . "model") | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.model.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources: { requests: { storage: {{ .Values.model.cacheSize }} } }
+{{- end }}
