@@ -13,6 +13,6 @@ COPY model/ model/
 # the downloaded models: mount a volume here to keep them
 RUN useradd --uid 10001 --create-home app && mkdir /cache && chown app /cache
 USER app
-ENV HF_HOME=/cache HF_HUB_DISABLE_PROGRESS_BARS=1 PYTHONUNBUFFERED=1
+ENV HF_HOME=/cache HF_HUB_DISABLE_PROGRESS_BARS=1 HF_HUB_VERBOSITY=error PYTHONUNBUFFERED=1
 EXPOSE 9000
 CMD ["python", "-m", "model.server"]
