@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Event: worker to gateway, on langgenie.events",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "job_id", "key", "type", "payload"],
+  "properties": {
+    "version": { "const": 1 },
+    "job_id": { "type": "string", "minLength": 1 },
+    "key": { "type": "string", "minLength": 1 },
+    "type": { "type": "string" },
+    "payload": { "type": "object" }
+  },
+  "oneOf": [
+    { "properties": { "type": { "const": "job.started" }, "payload": { "$ref": "#/$defs/job.started" } } },
+    { "properties": { "type": { "const": "audio.ready" }, "payload": { "$ref": "#/$defs/audio.ready" } } },
+    { "properties": { "type": { "const": "chunk.done" }, "payload": { "$ref": "#/$defs/chunk.done" } } },
+    { "properties": { "type": { "const": "job.retrying" }, "payload": { "$ref": "#/$defs/job.retrying" } } },
+    { "properties": { "type": { "const": "job.done" }, "payload": { "$ref": "#/$defs/job.done" } } },
+    { "properties": { "type": { "const": "job.failed" }, "payload": { "$ref": "#/$defs/job.failed" } } }
+  ],
+  "$defs": {
+    "job.started": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempt"],
+      "properties": { "attempt": { "type": "integer", "minimum": 1 } }
+    },
+    "audio.ready": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["duration_ms", "chunks"],
+      "properties": {
+        "duration_ms": { "type": "integer", "minimum": 1 },
+        "chunks": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "chunk.done": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "start", "end", "text"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "start": { "type": "number", "minimum": 0 },
+        "end": { "type": "number", "minimum": 0 },
+        "text": { "type": "string" }
+      }
+    },
+    "job.retrying": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempt", "reason"],
+      "properties": {
+        "attempt": { "type": "integer", "minimum": 2 },
+        "reason": { "type": "string" }
+      }
+    },
+    "job.done": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transcript", "segments", "duration_ms", "model", "revision"],
+      "properties": {
+        "transcript": { "type": "string" },
+        "segments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["start", "end", "text"],
+            "properties": {
+              "start": { "type": "number", "minimum": 0 },
+              "end": { "type": "number", "minimum": 0 },
+              "text": { "type": "string" }
+            }
+          }
+        },
+        "duration_ms": { "type": "integer", "minimum": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "revision": { "type": "string" }
+      }
+    },
+    "job.failed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "enum": ["invalid_audio", "audio_too_long", "inference_failed"] },
+        "message": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

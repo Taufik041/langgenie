@@ -1,0 +1,52 @@
+{
+  "queues": {
+    "langgenie.jobs": {
+      "x-queue-type": "quorum",
+      "x-delivery-limit": 5,
+      "x-dead-letter-exchange": "",
+      "x-dead-letter-routing-key": "langgenie.dead",
+      "x-dead-letter-strategy": "at-least-once",
+      "x-overflow": "reject-publish",
+      "x-consumer-timeout": 7200000
+    },
+    "langgenie.jobs.batch": {
+      "x-queue-type": "quorum",
+      "x-delivery-limit": 5,
+      "x-dead-letter-exchange": "",
+      "x-dead-letter-routing-key": "langgenie.dead",
+      "x-dead-letter-strategy": "at-least-once",
+      "x-overflow": "reject-publish",
+      "x-consumer-timeout": 7200000
+    },
+    "langgenie.events": {
+      "x-queue-type": "quorum",
+      "x-delivery-limit": -1
+    },
+    "langgenie.dead": {
+      "x-queue-type": "quorum",
+      "x-delivery-limit": -1
+    },
+    "langgenie.retry.5s": {
+      "x-queue-type": "quorum",
+      "x-message-ttl": 5000,
+      "x-dead-letter-exchange": "",
+      "x-dead-letter-strategy": "at-least-once",
+      "x-overflow": "reject-publish"
+    },
+    "langgenie.retry.20s": {
+      "x-queue-type": "quorum",
+      "x-message-ttl": 20000,
+      "x-dead-letter-exchange": "",
+      "x-dead-letter-strategy": "at-least-once",
+      "x-overflow": "reject-publish"
+    },
+    "langgenie.retry.60s": {
+      "x-queue-type": "quorum",
+      "x-message-ttl": 60000,
+      "x-dead-letter-exchange": "",
+      "x-dead-letter-strategy": "at-least-once",
+      "x-overflow": "reject-publish"
+    }
+  },
+  "fanout_exchanges": ["langgenie.retry.5s", "langgenie.retry.20s", "langgenie.retry.60s"]
+}

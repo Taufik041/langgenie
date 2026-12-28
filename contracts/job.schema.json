@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Job: gateway to worker, on langgenie.jobs and langgenie.jobs.batch",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "job_id", "attempt", "task", "with_timestamps", "audio_url"],
+  "properties": {
+    "version": { "const": 1 },
+    "job_id": { "type": "string", "minLength": 1 },
+    "attempt": { "type": "integer", "minimum": 1 },
+    "task": { "enum": ["transcribe", "translate"] },
+    "with_timestamps": { "type": "boolean" },
+    "audio_url": { "type": "string", "minLength": 1 }
+  }
+}

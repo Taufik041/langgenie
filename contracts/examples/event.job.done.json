@@ -1,0 +1,1 @@
+{ "version": 1, "job_id": "req_8f2c1e9a4b7d3a10", "key": "done", "type": "job.done", "payload": { "transcript": "ନମସ୍କାର", "segments": [{ "start": 0.0, "end": 4.2, "text": "ନମସ୍କାର" }], "duration_ms": 4200, "model": "example/whisper-odia", "revision": "0a41e5d2" } }
