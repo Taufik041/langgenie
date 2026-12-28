@@ -1,0 +1,5 @@
+# For a separate GPU machine: publishes the metrics of the worker and the model server on its private
+# address, for the server's Prometheus. Allows one worker container, because the port is fixed.
+services:
+  worker: { ports: ["${PRIVATE_BIND:-127.0.0.1}:9091:9091"] }
+  model: { ports: ["${PRIVATE_BIND:-127.0.0.1}:9001:9000"] }

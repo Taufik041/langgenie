@@ -1,0 +1,87 @@
+{{- $name := include "langgenie.name" . }}
+{{- $labels := .Values.monitoring.labels }}
+{{- if .Values.monitoring.serviceMonitors }}
+{{- $parts := dict "gateway" "ops" "worker" "ops" }}
+{{- if .Values.model.enabled }}{{ $_ := set $parts "model" "http" }}{{ end }}
+{{- range $part, $port := $parts }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-{{ $part }}-metrics
+  labels:
+    {{- include "langgenie.labels" (list $ $part) | nindent 4 }}
+    langgenie/metrics: "true"
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true # a pod that isn't ready is worth seeing
+  selector: {{- include "langgenie.selector" (list $ $part) | nindent 4 }}
+  ports:
+    - { name: metrics, port: {{ dict "gateway" 9090 "worker" 9091 "model" 9000 | dig $part 0 }}, targetPort: {{ $port }} }
+{{- end }}
+{{- if .Values.vllm.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-vllm-metrics
+  labels:
+    {{- include "langgenie.labels" (list . "vllm") | nindent 4 }}
+    langgenie/metrics: "true"
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: { serving.kserve.io/inferenceservice: {{ $name }}-vllm }
+  ports:
+    - { name: metrics, port: 8080, targetPort: 8080 }
+{{- end }}
+{{- /* one for each job name that the alerts and dashboards use */}}
+{{- $jobs := dict "gateway" (list "gateway") "worker" (list "worker") }}
+{{- if or .Values.model.enabled .Values.vllm.enabled }}{{ $_ := set $jobs "model" (list "model" "vllm") }}{{ end }}
+{{- range $job, $components := $jobs }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $name }}-{{ $job }}
+  labels:
+    {{- include "langgenie.labels" (list $ $job) | nindent 4 }}
+    {{- with $labels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ $.Release.Name }}, langgenie/metrics: "true" }
+    matchExpressions:
+      - { key: app.kubernetes.io/component, operator: In, values: {{ toJson $components }} }
+  endpoints:
+    - port: metrics
+      interval: 15s
+      relabelings:
+        - { targetLabel: job, replacement: langgenie-{{ $job }} }
+{{- end }}
+{{- end }}
+{{- if .Values.monitoring.rules }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "langgenie.labels" (list . "monitoring") | nindent 4 }}
+    {{- with $labels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+  {{- .Files.Get "files/rules.yml" | nindent 2 }}
+{{- end }}
+{{- if .Values.monitoring.dashboards }}
+{{- range $board := list "overview" "pipeline" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-dashboard-{{ $board }}
+  labels:
+    {{- include "langgenie.labels" (list $ "monitoring") | nindent 4 }}
+    grafana_dashboard: "1"
+data:
+  langgenie-{{ $board }}.json: {{ $.Files.Get (printf "files/%s.json" $board) | quote }}
+{{- end }}
+{{- end }}

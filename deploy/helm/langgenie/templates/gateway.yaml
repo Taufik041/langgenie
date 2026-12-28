@@ -32,6 +32,9 @@ spec:
             - { name: S3_SIGN_ENDPOINT, value: {{ .Values.storage.signEndpoint | quote }} }
             - { name: S3_BUCKET, value: {{ .Values.storage.bucket | quote }} }
             - { name: S3_REGION, value: {{ .Values.storage.region | quote }} }
+            {{- with .Values.monitoring.otlpEndpoint }}
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ . | quote }} }
+            {{- end }}
             {{- include "langgenie.secretEnv" (list . "DATABASE_URL" "BUS_URL" "S3_ACCESS_KEY" "S3_SECRET_KEY" "INTERNAL_TOKEN") | nindent 12 }}
           ports:
             - { name: http, containerPort: 8080 }

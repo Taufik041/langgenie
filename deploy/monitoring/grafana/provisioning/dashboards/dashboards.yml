@@ -1,0 +1,6 @@
+apiVersion: 1
+providers:
+  - name: langgenie
+    folder: langgenie
+    allowUiUpdates: false
+    options: { path: /etc/grafana/dashboards }

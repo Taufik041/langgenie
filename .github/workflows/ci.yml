@@ -68,6 +68,12 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
 
+  monitoring:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/check_monitoring.sh
+
   deploy-files:
     runs-on: ubuntu-latest
     steps:
@@ -78,11 +84,14 @@ jobs:
           helm lint --strict deploy/helm/langgenie -f deploy/helm/local/values.yaml
           helm template langgenie deploy/helm/langgenie -f deploy/helm/local/values.yaml \
             --set worker.autoscaling.enabled=true --set gateway.ingress.enabled=true \
-            --set vllm.enabled=true --set vllm.image=vllm >/dev/null
+            --set vllm.enabled=true --set vllm.image=vllm \
+            --set monitoring.serviceMonitors=true --set monitoring.rules=true \
+            --set monitoring.dashboards=true --set monitoring.otlpEndpoint=http://tempo:4318 >/dev/null
       - name: compose files
         run: |
-          docker compose config -q
+          docker compose --profile monitoring config -q
           cd deploy/compose
           export POSTGRES_PASSWORD=x RABBITMQ_PASSWORD=x MINIO_PASSWORD=x INTERNAL_TOKEN=x ASR_MODEL=x
-          docker compose -f docker-compose.yml -f docker-compose.worker.yml -f docker-compose.gpu.yml config -q
-          docker compose -f docker-compose.worker.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.worker.yml -f docker-compose.gpu.yml \
+            --profile monitoring config -q
+          docker compose -f docker-compose.worker.yml -f docker-compose.metrics.yml config -q

@@ -1,0 +1,86 @@
+# Each alert means that someone should act. docs/runbook.md has a section for each one.
+groups:
+  - name: langgenie
+    rules:
+      - alert: LanggenieGatewayDown
+        expr: absent(up{job="langgenie-gateway"} == 1) or max(langgenie_postgres_up) == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: The API can't serve requests.
+          description: No gateway answers, or none can reach Postgres.
+          runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgeniegatewaydown
+
+      - alert: LanggenieHighErrorRate
+        expr: |
+          label_replace(
+            sum(rate(langgenie_http_request_seconds_count{status=~"5.."}[5m]))
+              / sum(rate(langgenie_http_request_seconds_count[5m])) > 0.05
+            and sum(increase(langgenie_http_request_seconds_count{status=~"5.."}[5m])) > 4,
+            "what", "requests", "", "")
+          or label_replace(
+            sum(rate(langgenie_job_failures_total{code!~"invalid_audio|audio_too_long"}[5m]))
+              / sum(rate(langgenie_job_seconds_count[5m])) > 0.05
+            and sum(increase(langgenie_job_failures_total{code!~"invalid_audio|audio_too_long"}[5m])) > 4,
+            "what", "jobs", "", "")
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: '{{ $value | humanizePercentage }} of {{ $labels.what }} fail, through no fault of the caller.'
+          runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgeniehigherrorrate
+
+      - alert: LanggenieNoWorkers
+        expr: |
+          max by (queue) (langgenie_queue_messages{queue=~"langgenie.jobs.*"}) > 0
+          and max by (queue) (langgenie_queue_consumers) == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: Jobs wait in {{ $labels.queue }}, and no worker is connected to take them.
+          runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgenienoworkers
+
+      # a caller waits 120 seconds for an answer; an async job has a day
+      - alert: LanggenieQueueWaitTooLong
+        expr: |
+          max by (kind) (langgenie_oldest_queued_job_seconds{kind="interactive"}) > 60
+          or max by (kind) (langgenie_oldest_queued_job_seconds{kind="batch"}) > 7200
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: 'The oldest {{ $labels.kind }} job has been queued for {{ $value | humanizeDuration }}.'
+          runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgeniequeuewaittoolong
+
+      - alert: LanggenieOutboxNotDraining
+        expr: max(langgenie_outbox_age_seconds) > 60
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: 'Accepted jobs are not reaching RabbitMQ. The oldest is from {{ $value | humanizeDuration }} ago.'
+          runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgenieoutboxnotdraining
+
+      - alert: LanggenieDeadLetters
+        expr: sum(increase(langgenie_dead_letters_total[15m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: A job kept taking its worker down, and was failed.
+          runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgeniedeadletters
+
+      - alert: LanggenieModelServerDown
+        expr: up{job="langgenie-model"} == 0 or absent(up{job="langgenie-model"})
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: A model server doesn't answer. Jobs are retried for a few minutes, then fail.
+          runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgeniemodelserverdown
+
+      # Only the Compose stack has this job. kube-prometheus-stack has its own disk alerts.
+      - alert: LanggenieDiskNearlyFull
+        expr: |
+          max by (instance, device) (
+            node_filesystem_avail_bytes{job="langgenie-node", fstype=~"ext.|xfs|btrfs|zfs"}
+              / node_filesystem_size_bytes) < 0.10
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Only {{ $value | humanizePercentage }} of {{ $labels.device }} is free.'
+          runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgeniedisknearlyfull

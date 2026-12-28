@@ -101,6 +101,52 @@ Two differences from the bundled server matter for Odia:
   temperature, but not in a streamed one, and the worker asks for streams because only they say when
   an answer was cut off.
 
+## Monitoring
+
+Metrics, logs, traces and alerts: Prometheus, Alertmanager, Grafana, Loki and Tempo, with two
+dashboards. They are optional, and the app runs the same without them.
+
+**Compose.** In `.env`, uncomment `COMPOSE_PROFILES=monitoring` and `OTEL_EXPORTER_OTLP_ENDPOINT`, set
+`GRAFANA_PASSWORD`, and run `docker compose up -d`. For alerts in Slack or elsewhere, set
+`ALERT_SLACK_URL` or `ALERT_WEBHOOK_URL`. [runbook.md](runbook.md) says what each alert means and
+what to do.
+
+Everything listens on localhost only. From your own machine:
+
+```bash
+ssh -L 3001:localhost:3001 -L 9093:localhost:9093 <server>    # Grafana and Alertmanager
+```
+
+The log collector reads the Docker socket, which gives it full control of Docker on that machine. If
+that is too much, leave `alloy` out and read logs with `docker compose logs`.
+
+For a worker and model server on a separate GPU machine, add `docker-compose.metrics.yml` to
+`COMPOSE_FILE` there and set `PRIVATE_BIND` to its private address. On the server, list them in
+`deploy/monitoring/prometheus/targets/`; Prometheus notices new files by itself:
+
+```yaml
+# worker-gpu.yml
+- targets: ["10.0.0.2:9091"]
+# model-gpu.yml; for vLLM, its own port
+- targets: ["10.0.0.2:9001"]
+```
+
+Logs and traces of that second machine are not collected.
+
+**Helm.** With [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts) in the
+cluster:
+
+```bash
+helm upgrade langgenie deploy/helm/langgenie --reuse-values \
+  --set monitoring.serviceMonitors=true --set monitoring.rules=true --set monitoring.dashboards=true \
+  --set monitoring.labels.release=<its release name> \
+  --set monitoring.otlpEndpoint=http://<tempo>:4318        # optional
+```
+
+The dashboards expect data sources with the uids `prometheus`, `tempo` and `loki`. The panels about
+Postgres and RabbitMQ need their exporters, and logs need a collector; bring your own. The chart
+has no disk alert, because kube-prometheus-stack has one.
+
 ## Running it
 
 ```bash

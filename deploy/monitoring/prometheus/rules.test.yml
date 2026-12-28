@@ -1,0 +1,191 @@
+# promtool test rules rules.test.yml
+rule_files: [rules.yml]
+evaluation_interval: 30s
+
+tests:
+  - name: a healthy system is quiet
+    interval: 30s
+    input_series:
+      - { series: 'up{job="langgenie-gateway", instance="a"}', values: "1x40" }
+      - { series: 'up{job="langgenie-gateway", instance="b"}', values: "0x40" } # one of two is enough
+      - { series: 'up{job="langgenie-model"}', values: "1x40" }
+      - { series: 'langgenie_postgres_up{instance="a"}', values: "1x40" }
+      - { series: 'langgenie_postgres_up{instance="b"}', values: "0x40" }
+      - { series: 'langgenie_http_request_seconds_count{status="200"}', values: "0+100x40" }
+      - { series: 'langgenie_http_request_seconds_count{status="502"}', values: "0+1x40" }
+      - { series: 'langgenie_job_seconds_count{status="done"}', values: "0+100x40" }
+      - { series: 'langgenie_job_failures_total{code="invalid_audio"}', values: "0+50x40" } # the caller's fault
+      - { series: 'langgenie_queue_messages{queue="langgenie.jobs"}', values: "5x40" }
+      - { series: 'langgenie_queue_consumers{queue="langgenie.jobs"}', values: "1x40" }
+      - { series: 'langgenie_queue_messages{queue="langgenie.jobs.batch"}', values: "0x40" }
+      - { series: 'langgenie_queue_consumers{queue="langgenie.jobs.batch"}', values: "0x40" }
+      - { series: 'langgenie_oldest_queued_job_seconds{kind="interactive"}', values: "20x40" }
+      - { series: 'langgenie_oldest_queued_job_seconds{kind="batch"}', values: "3000x40" }
+      - { series: 'langgenie_outbox_age_seconds', values: "2x40" }
+      - { series: 'langgenie_dead_letters_total', values: "3x40" }
+      - { series: 'node_filesystem_avail_bytes{job="langgenie-node", device="/dev/sda1", fstype="ext4", mountpoint="/"}', values: "50x40" }
+      - { series: 'node_filesystem_size_bytes{job="langgenie-node", device="/dev/sda1", fstype="ext4", mountpoint="/"}', values: "100x40" }
+    promql_expr_test:
+      - { expr: 'ALERTS', eval_time: 15m, exp_samples: [] }
+
+  - name: gateway down, then back
+    interval: 30s
+    input_series:
+      - { series: 'up{job="langgenie-gateway"}', values: "1x3 0x5 1x10" }
+      - { series: 'up{job="langgenie-model"}', values: "1x20" }
+    alert_rule_test:
+      - { eval_time: 2m, alertname: LanggenieGatewayDown, exp_alerts: [] }
+      - eval_time: 4m
+        alertname: LanggenieGatewayDown
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations: &gateway
+              summary: The API can't serve requests.
+              description: No gateway answers, or none can reach Postgres.
+              runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgeniegatewaydown
+      - { eval_time: 6m, alertname: LanggenieGatewayDown, exp_alerts: [] }
+
+  - name: gateway up without Postgres
+    interval: 30s
+    input_series:
+      - { series: 'up{job="langgenie-gateway"}', values: "1x20" }
+      - { series: 'langgenie_postgres_up', values: "0x20" }
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LanggenieGatewayDown
+        exp_alerts: [{ exp_labels: { severity: critical }, exp_annotations: *gateway }]
+
+  - name: many requests fail
+    interval: 30s
+    input_series:
+      - { series: 'langgenie_http_request_seconds_count{status="200"}', values: "0+9x40" }
+      - { series: 'langgenie_http_request_seconds_count{status="503"}', values: "0+1x40" }
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LanggenieHighErrorRate
+        exp_alerts:
+          - exp_labels: { severity: critical, what: requests }
+            exp_annotations:
+              summary: 10% of requests fail, through no fault of the caller.
+              runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgeniehigherrorrate
+
+  - name: many jobs fail
+    interval: 30s
+    input_series:
+      - { series: 'langgenie_job_seconds_count{status="done"}', values: "0+3x40" }
+      - { series: 'langgenie_job_seconds_count{status="failed"}', values: "0+1x40" }
+      - { series: 'langgenie_job_failures_total{code="inference_failed"}', values: "0+1x40" }
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LanggenieHighErrorRate
+        exp_alerts:
+          - exp_labels: { severity: critical, what: jobs }
+            exp_annotations:
+              summary: 25% of jobs fail, through no fault of the caller.
+              runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgeniehigherrorrate
+
+  - name: one failure in a quiet hour is not a rate
+    interval: 30s
+    input_series:
+      - { series: 'langgenie_http_request_seconds_count{status="200"}', values: "0x40" }
+      - { series: 'langgenie_http_request_seconds_count{status="502"}', values: "0x5 1x35" }
+    alert_rule_test:
+      - { eval_time: 6m, alertname: LanggenieHighErrorRate, exp_alerts: [] }
+
+  - name: no workers, then one
+    interval: 30s
+    input_series:
+      - { series: 'langgenie_queue_messages{queue="langgenie.jobs", instance="a"}', values: "2x20" }
+      - { series: 'langgenie_queue_messages{queue="langgenie.jobs", instance="b"}', values: "2x20" }
+      - { series: 'langgenie_queue_consumers{queue="langgenie.jobs", instance="a"}', values: "0x8 1x12" }
+      - { series: 'langgenie_queue_consumers{queue="langgenie.jobs", instance="b"}', values: "0x8 1x12" }
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LanggenieNoWorkers
+        exp_alerts:
+          - exp_labels: { severity: critical, queue: langgenie.jobs }
+            exp_annotations:
+              summary: Jobs wait in langgenie.jobs, and no worker is connected to take them.
+              runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgenienoworkers
+      - { eval_time: 6m, alertname: LanggenieNoWorkers, exp_alerts: [] }
+
+  - name: jobs wait too long
+    interval: 30s
+    input_series:
+      - { series: 'langgenie_oldest_queued_job_seconds{kind="interactive"}', values: "90x20" }
+      - { series: 'langgenie_oldest_queued_job_seconds{kind="batch"}', values: "10800x20" }
+    alert_rule_test:
+      - { eval_time: 1m, alertname: LanggenieQueueWaitTooLong, exp_alerts: [] }
+      - eval_time: 5m
+        alertname: LanggenieQueueWaitTooLong
+        exp_alerts:
+          - exp_labels: { severity: warning, kind: interactive }
+            exp_annotations:
+              summary: The oldest interactive job has been queued for 1m 30s.
+              runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgeniequeuewaittoolong
+          - exp_labels: { severity: warning, kind: batch }
+            exp_annotations:
+              summary: The oldest batch job has been queued for 3h 0m 0s.
+              runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgeniequeuewaittoolong
+
+  - name: the outbox doesn't drain
+    interval: 30s
+    input_series:
+      - { series: 'langgenie_outbox_age_seconds', values: "120x20" }
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LanggenieOutboxNotDraining
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: Accepted jobs are not reaching RabbitMQ. The oldest is from 2m 0s ago.
+              runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgenieoutboxnotdraining
+
+  - name: a dead letter, seen for a while
+    interval: 30s
+    input_series:
+      - { series: 'langgenie_dead_letters_total', values: "0x5 1x60" }
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LanggenieDeadLetters
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: A job kept taking its worker down, and was failed.
+              runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgeniedeadletters
+      - { eval_time: 25m, alertname: LanggenieDeadLetters, exp_alerts: [] }
+
+  - name: one model server of two is down, then its address goes away with the other
+    interval: 30s
+    input_series:
+      - { series: 'up{job="langgenie-model", instance="speech"}', values: "0x8 stale" }
+      - { series: 'up{job="langgenie-model", instance="translation"}', values: "1x8 stale" }
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LanggenieModelServerDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: langgenie-model, instance: speech }
+            exp_annotations: &model
+              summary: A model server doesn't answer. Jobs are retried for a few minutes, then fail.
+              runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgeniemodelserverdown
+      - eval_time: 8m
+        alertname: LanggenieModelServerDown
+        exp_alerts: [{ exp_labels: { severity: critical, job: langgenie-model }, exp_annotations: *model }]
+
+  - name: a full disk, also mounted twice
+    interval: 30s
+    input_series:
+      - { series: 'node_filesystem_avail_bytes{job="langgenie-node", instance="n", device="/dev/sda1", fstype="ext4", mountpoint="/"}', values: "5x40" }
+      - { series: 'node_filesystem_size_bytes{job="langgenie-node", instance="n", device="/dev/sda1", fstype="ext4", mountpoint="/"}', values: "100x40" }
+      - { series: 'node_filesystem_avail_bytes{job="langgenie-node", instance="n", device="/dev/sda1", fstype="ext4", mountpoint="/srv"}', values: "5x40" }
+      - { series: 'node_filesystem_size_bytes{job="langgenie-node", instance="n", device="/dev/sda1", fstype="ext4", mountpoint="/srv"}', values: "100x40" }
+      - { series: 'node_filesystem_avail_bytes{job="langgenie-node", instance="n", device="loop1", fstype="squashfs", mountpoint="/snap"}', values: "0x40" }
+      - { series: 'node_filesystem_size_bytes{job="langgenie-node", instance="n", device="loop1", fstype="squashfs", mountpoint="/snap"}', values: "100x40" }
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LanggenieDiskNearlyFull
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: n, device: /dev/sda1 }
+            exp_annotations:
+              summary: Only 5% of /dev/sda1 is free.
+              runbook_url: https://github.com/Taufik041/langgenie/blob/main/docs/runbook.md#langgeniedisknearlyfull

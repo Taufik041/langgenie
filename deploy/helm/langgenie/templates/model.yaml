@@ -46,6 +46,9 @@ spec:
             {{- if $text }}
             - { name: MT_MODEL, value: {{ .Values.translation.model | quote }} }
             {{- end }}
+            {{- with .Values.monitoring.otlpEndpoint }}
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ . | quote }} }
+            {{- end }}
             - name: HF_TOKEN
               valueFrom: { secretKeyRef: { name: {{ .Values.existingSecret }}, key: HF_TOKEN, optional: true } }
           ports:

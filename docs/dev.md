@@ -67,39 +67,42 @@ The model settings are explained in [`.env.example`](../.env.example). The rest:
 | `MODEL_TIMEOUT_SECONDS` | `300` | For one call to the model |
 | `OPS_PORT` | `9091` | Health and metrics |
 
+All three services also read the standard OpenTelemetry variables. With
+`OTEL_EXPORTER_OTLP_ENDPOINT` empty, tracing is off. `OTEL_TRACES_SAMPLER` and
+`OTEL_TRACES_SAMPLER_ARG` record only some of the traces.
+
 ## Health and metrics
 
-Both services have `/healthz` (the process is alive), `/readyz` (it can work) and `/metrics`
-(Prometheus) on their own port, which should stay inside the deployment. The gateway is ready
-without RabbitMQ, because it can still accept jobs.
+The gateway and the worker have `/healthz` (the process is alive), `/readyz` (it can work) and
+`/metrics` (Prometheus) on their own port, which should stay inside the deployment. The gateway is
+ready without RabbitMQ, because it can still accept jobs. The model server has `/health` and
+`/metrics` on its only port.
 
-Worth an alert: `langgenie_outbox_age_seconds` (jobs aren't reaching the bus),
-`langgenie_job_queue_wait_seconds` (too few workers), `langgenie_job_retries_total` and
-`langgenie_model_seconds` (the model server is struggling), and
-`langgenie_cut_off_answers_total` (many `split`: the chunks are too long for the model).
+Label values are few and fixed: never a job, a key, an email or a workspace. A new metric with labels
+should create its series at the start, or a graph can't tell zero from missing.
 
-## Changing things
-
-- **The database:** add the next numbered file to `gateway/migrations/`. The gateway applies new
-  files when it starts, one replica at a time. Don't edit one that has been released.
-- **A bus message:** change the schema and its examples in `contracts/`. Both languages' tests read
-  them. RabbitMQ refuses to redeclare a queue with other arguments, so a changed queue in
-  `topology.json` needs a new name.
-- **The public API:** the documentation is in langgenie-web, `src/content/docs.tsx`.
-
-## Trying the chart
-
-With [kind](https://kind.sigs.k8s.io):
+## Monitoring
 
 ```bash
-kind create cluster --name langgenie
-for part in gateway worker model; do
-  docker build -t langgenie-$part:local -f infra/$part.Dockerfile .
-  kind load docker-image langgenie-$part:local --name langgenie
-done
-kubectl apply -f deploy/helm/local/services.yaml
-helm install langgenie deploy/helm/langgenie -f deploy/helm/local/values.yaml
-kubectl rollout status deploy/langgenie-gateway
-kubectl port-forward svc/langgenie-gateway 8080:80 &
-scripts/smoke.sh        # waits while the models download
+OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4318 docker compose --profile monitoring up -d
+scripts/smoke.sh                  # some traffic
+scripts/check_dashboards.py       # runs every panel's query, and lists the empty ones
+scripts/check_monitoring.sh       # checks the configuration and tests the alerts, as CI does
 ```
+
+| | |
+|---|---|
+| Grafana | http://localhost:3001 (user `admin`, password `admin` or `GRAFANA_PASSWORD`) |
+| Prometheus | http://localhost:9092 |
+| Alertmanager | http://localhost:9093 |
+
+To keep it on, uncomment the two monitoring lines in `.env`. Without the endpoint, everything works
+except traces. What the stack has in it is in [architecture.md](architecture.md#monitoring).
+
+Everything is in `deploy/monitoring/`. The dashboards are read-only in Grafana: to change one, save a
+copy there, edit it, and export it over the JSON file. After changing an alert, change its test in
+`prometheus/rules.test.yml` and its section in [runbook.md](runbook.md). The Helm chart uses the same
+files, through symbolic links.
+
+Logs are JSON, one object a line, with `job_id` and `trace_id` where there is one. Never log an
+error's text without knowing what can be in it: log its type.

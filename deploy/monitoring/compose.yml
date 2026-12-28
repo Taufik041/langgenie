@@ -1,0 +1,112 @@
+# Metrics, logs, traces and alerts. The Compose files for the local stack and for production include
+# this one; the services start only with the profile:
+#
+#   docker compose --profile monitoring up -d
+#
+# Everything listens on localhost only. On a server, reach Grafana through an SSH tunnel.
+x-service: &service
+  profiles: [monitoring]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  prometheus:
+    <<: *service
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=5GB
+      - --enable-feature=exemplar-storage # links from a slow request to its trace
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9092}:9090"
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus:/prometheus
+
+  alertmanager:
+    <<: *service
+    image: prom/alertmanager:v0.35.1
+    entrypoint: ["/bin/sh", "/etc/alertmanager/start.sh"]
+    environment:
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      ALERT_SLACK_URL: ${ALERT_SLACK_URL:-}
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    volumes:
+      - ./alertmanager:/etc/alertmanager:ro
+      - alertmanager:/alertmanager
+
+  grafana:
+    <<: *service
+    image: grafana/grafana:13.4.1
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin} # read at the first start only
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/overview.json
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+
+  loki:
+    <<: *service
+    image: grafana/loki:3.7.11
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki:/loki
+
+  # reads the containers' logs from Docker and sends them to Loki
+  alloy:
+    <<: *service
+    image: grafana/alloy:v1.23.0
+    command: ["run", "--disable-reporting", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
+    environment:
+      COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME}
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy:/var/lib/alloy/data
+
+  tempo:
+    <<: *service
+    image: grafana/tempo:3.1.2
+    command: ["-config.file=/etc/tempo/tempo.yml"]
+    volumes:
+      - ./tempo/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempo:/var/tempo
+
+  postgres-exporter:
+    <<: *service
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    environment:
+      DATA_SOURCE_URI: postgres:5432/langgenie?sslmode=disable
+      DATA_SOURCE_USER: langgenie
+      DATA_SOURCE_PASS: ${POSTGRES_PASSWORD:-langgenie}
+
+  node-exporter:
+    <<: *service
+    image: prom/node-exporter:v1.13.1
+    # only what the disk alert and the dashboard use
+    command:
+      - --path.rootfs=/host
+      - --collector.disable-defaults
+      - --collector.filesystem
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|etc|snap|var/lib/docker/.+|var/snap/.+)($$|/)
+    volumes:
+      - /:/host:ro
+
+volumes:
+  prometheus:
+  alertmanager:
+  grafana:
+  loki:
+  alloy:
+  tempo:

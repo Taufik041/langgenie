@@ -110,6 +110,25 @@ The longer version is in [docs/architecture.md](docs/architecture.md).
 - **Tested against the real thing.** The bus, the event log and billing are tested on real
   Postgres, RabbitMQ and object storage, with several gateways at once and the race detector on.
 
+- **Every job can be followed.** One trace covers the request, the queue, the worker and each model
+  call. Metrics, logs, traces, dashboards and tested alerts come as an optional Compose profile.
+
+## Monitoring
+
+`docker compose --profile monitoring up -d` adds Prometheus, Alertmanager, Grafana, Loki and Tempo.
+**Overview** answers whether it is healthy, how much traffic there is, how long jobs take and what is
+queued:
+
+![The Overview dashboard](docs/images/overview.png)
+
+**Pipeline** shows the queues, the workers, the model server, Postgres and RabbitMQ:
+
+![The Pipeline dashboard](docs/images/pipeline.png)
+
+Both show sample traffic with a stand-in model, not measurements. A slow point on a graph opens its
+trace, and the trace its logs. Setup is in [docs/deploy.md](docs/deploy.md#monitoring), and
+[docs/runbook.md](docs/runbook.md) has a section for each alert.
+
 ## Running it locally
 
 You need Docker. The first start builds the images and downloads the models, a few gigabytes.
@@ -149,9 +168,10 @@ fine-tunes differ in the language token they expect. If a model answers in anoth
 | `model/` | The model server |
 | `contracts/` | JSON Schemas for the bus messages, with examples both languages test against |
 | `infra/` | Dockerfiles |
-| `deploy/` | The production Compose files and the Helm chart |
-| `scripts/` | `dev_up.sh` and `smoke.sh` |
-| `docs/` | Architecture, development and deployment |
+| `deploy/` | The production Compose files, the Helm chart and the monitoring stack |
+| `telemetry/` | JSON logs and tracing for the two Python services |
+| `scripts/` | The local stack, a smoke test, a restart test, and checks of the monitoring |
+| `docs/` | Architecture, development, deployment and the runbook |
 
 ## Limits
 

@@ -28,6 +28,7 @@ services:
       CHUNK_MAX_SECONDS: ${CHUNK_MAX_SECONDS:-}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-}
       WORKER_BATCH_CONCURRENCY: ${WORKER_BATCH_CONCURRENCY:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     stop_grace_period: 10m # it finishes the jobs it has
 
   model:
@@ -44,6 +45,7 @@ services:
       ASR_BASE_MODEL: ${ASR_BASE_MODEL:-}
       MT_MODEL: ${MT_MODEL:-}
       HF_TOKEN: ${HF_TOKEN:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     volumes:
       - models:/cache
       - ../../models:/models:ro # for ASR_MODEL=/models/<folder>

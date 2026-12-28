@@ -123,6 +123,34 @@ integer micro-rupees. The duration is that of the decoded audio, not what the fi
 A sweep every 30 seconds fails overdue jobs, deletes audio a day after its job ended, and removes
 expired sessions.
 
+## Monitoring
+
+```mermaid
+flowchart LR
+  G[Gateway] & K[Worker] & M[Model server or vLLM] & Q[RabbitMQ] & P[(Postgres exporter)] -- "/metrics" --> PR[Prometheus]
+  G & K & M -- "spans" --> T[Tempo]
+  G & K & M -- "JSON logs" --> L[Loki]
+  PR --> A[Alertmanager]
+  PR & T & L --> GR[Grafana]
+```
+
+- **Metrics.** Each service counts its own work. The state of the queues comes from the gateway: jobs
+  and the outbox from Postgres at each scrape, messages and consumers from RabbitMQ every few
+  seconds. Every gateway reports the same numbers there, so queries take their maximum, not their
+  sum.
+- **One trace for one job.** The request starts it. Its W3C `traceparent` is stored in the outbox row,
+  so it survives an outage, and travels in a header of each bus message and of each call to the
+  model server. The worker's events carry it back, so the trace ends where the job does. It isn't
+  part of the messages themselves: their schemas don't change. A caller can't choose its trace ID.
+- **From a slow request to its cause.** Points on the latency graphs carry a trace ID that opens the
+  trace, and the trace opens the logs of all three services.
+- **What stays out.** No label, span or log line has a key, a token, a signed URL, audio or a
+  transcript. Errors are recorded by type, because their text can quote any of these. Job IDs are in
+  logs and traces, never in labels.
+- **Off by default.** Tracing needs an endpoint. Without one, or with Tempo down, nothing else changes.
+
+Alerts are in `deploy/monitoring/prometheus/rules.yml`, and [runbook.md](runbook.md) explains each.
+
 ## Models
 
 The worker speaks the OpenAI audio API, so `ASR_URL` can be the bundled server or vLLM.

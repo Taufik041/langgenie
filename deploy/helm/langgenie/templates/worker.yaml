@@ -47,6 +47,9 @@ spec:
             {{- end }}
             - { name: WORKER_CONCURRENCY, value: {{ .Values.worker.concurrency | quote }} }
             - { name: WORKER_BATCH_CONCURRENCY, value: {{ .Values.worker.batchConcurrency | quote }} }
+            {{- with .Values.monitoring.otlpEndpoint }}
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ . | quote }} }
+            {{- end }}
             {{- include "langgenie.secretEnv" (list . "BUS_URL") | nindent 12 }}
           ports:
             - { name: ops, containerPort: 9091 }
