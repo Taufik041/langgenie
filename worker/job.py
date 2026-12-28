@@ -5,6 +5,7 @@ import time
 
 import httpx
 
+import telemetry
 from worker import bus, models, ops
 from worker.audio import RATE, decode, is_silent, split
 from worker.errors import BadAudio, Permanent, Temporary
@@ -73,8 +74,9 @@ async def run(http, cfg, job, publish):
     """Raises BadAudio, Temporary or Permanent when there's no result."""
     await publish(bus.started(job))
     with tempfile.TemporaryFile() as file:
-        await download(http, job["audio_url"], file)
-        with ops.DECODE_SECONDS.time():
+        with telemetry.span("download audio"):
+            await download(http, job["audio_url"], file)
+        with telemetry.span("decode audio"), ops.DECODE_SECONDS.time():
             samples = await decode(file)
     segments, used = await transcribe_chunks(http, cfg, job, samples, publish)
     spoken = [s for s in segments if s["text"]]
@@ -85,27 +87,27 @@ async def run(http, cfg, job, publish):
 async def handle(http, cfg, job, publish, retry):
     """Run a job and report how it ended. When this returns, the job may be acked: its last event, or
     its retry, is safely with the broker."""
-    name, began = f"{job['job_id']} (attempt {job['attempt']})", time.monotonic()
+    began = time.monotonic()
+
+    def ended(how, msg, level="WARNING", **fields):
+        ops.JOBS.labels(how).inc()
+        telemetry.log(msg, level, attempt=job["attempt"], seconds=round(time.monotonic() - began, 3), **fields)
+
     try:
         await run(http, cfg, job, publish)
     except BadAudio as e:
-        print(f"[worker] {name}: {e.code}", flush=True)
-        ops.JOBS.labels("bad_audio").inc()
+        ended("bad_audio", "the audio can't be used", reason=e.code)
         await publish(bus.failed(job, e.code, e.message))
     except Permanent as e:
-        print(f"[worker] {name}: {e}", flush=True)
-        ops.JOBS.labels("failed").inc()
+        ended("failed", "job failed", "ERROR", reason=str(e))
         await publish(bus.failed(job, "inference_failed", FAILED))
     except Temporary as e:
         if job["attempt"] >= bus.MAX_ATTEMPTS:
-            print(f"[worker] {name}: {e}; giving up", flush=True)
-            ops.JOBS.labels("failed").inc()
+            ended("failed", "job failed; giving up", "ERROR", reason=str(e))
             await publish(bus.failed(job, "inference_failed", FAILED))
         else:
-            print(f"[worker] {name}: {e}; trying again later", flush=True)
-            ops.JOBS.labels("retried").inc()
+            ended("retried", "job failed; trying again later", reason=str(e))
             await publish(bus.retrying(job, str(e)))
             await retry(job)
     else:
-        ops.JOBS.labels("done").inc()
-        print(f"[worker] {name}: done in {time.monotonic() - began:.1f}s", flush=True)
+        ended("done", "job done", "INFO")

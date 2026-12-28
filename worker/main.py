@@ -3,12 +3,15 @@ import asyncio
 import logging
 import signal
 import time
+import traceback
 from contextlib import suppress
 
 import httpx
 from aio_pika import connect_robust
 from aio_pika.exceptions import AMQPError, ChannelInvalidStateError
+from opentelemetry.trace import SpanKind
 
+import telemetry
 from worker import bus, config, job, ops
 
 RECONNECT_MAX = 30  # seconds between first-connect attempts, at most
@@ -29,7 +32,7 @@ async def connect(url):
         try:
             return await connect_robust(url)
         except Exception as e:
-            print(f"[worker] bus connect failed ({type(e).__name__}); retrying in {delay}s", flush=True)
+            telemetry.log("bus connect failed; retrying", "WARNING", error=type(e).__name__, seconds=delay)
             await asyncio.sleep(delay)
             delay = min(delay * 2, RECONNECT_MAX)
 
@@ -52,6 +55,11 @@ async def goodbye(leaving):
         await asyncio.wait_for(leaving, GOODBYE_SECONDS)
 
 
+def where(e):
+    """The lines an error came through: its text could hold the URL or the transcript."""
+    return [f"{f.filename}:{f.lineno}" for f in traceback.extract_tb(e.__traceback__)[-5:]]
+
+
 class Worker:
     def __init__(self, cfg, conn, http):
         self.cfg, self.conn, self.http = cfg, conn, http
@@ -64,11 +72,11 @@ class Worker:
         conn.close_callbacks.add(self.on_close)
 
     def on_reconnect(self, *_):
-        print("[worker] bus connection is back", flush=True)
+        telemetry.log("bus connection is back")
         self.connected.set()
 
     def on_close(self, *_):
-        print("[worker] bus connection closed", flush=True)
+        telemetry.log("bus connection closed", "WARNING")
         self.connected.clear()
 
     def ready(self):
@@ -90,7 +98,8 @@ class Worker:
                 task.add_done_callback(self.tasks.discard)
 
             self.consumers.append((queue, await queue.consume(on_message)))
-            print(f"[worker] consuming {name}, up to {slots} at once", flush=True)
+            ops.SLOTS.labels(name).set(slots)
+            telemetry.log("consuming", queue=name, at_once=slots)
         self.connected.set()
 
     async def stop(self):
@@ -99,7 +108,7 @@ class Worker:
         consumers, self.consumers = self.consumers, []
         await asyncio.gather(*(goodbye(queue.cancel(tag)) for queue, tag in consumers))
         while self.tasks:
-            print(f"[worker] stopping: finishing {len(self.tasks)} job(s)", flush=True)
+            telemetry.log("stopping: finishing the current jobs", jobs=len(self.tasks))
             await asyncio.wait(self.tasks)
 
     async def send(self, exchange, key, body):
@@ -120,10 +129,17 @@ class Worker:
 
     async def take(self, msg, queue_name):
         parsed = bus.parse_job(msg.body)
+        parent = (msg.headers or {}).get(telemetry.HEADER)
+        with (telemetry.job(parsed["job_id"] if parsed else ""), ops.RUNNING.labels(queue_name).track_inprogress(),
+              telemetry.span("run job", SpanKind.CONSUMER, parent, attempt=parsed["attempt"] if parsed else 0)):
+            await self.settle(msg, parsed, queue_name)
+
+    async def settle(self, msg, parsed, queue_name):
+        """Run the job, and tell the broker what to do with its message."""
         try:
             if parsed is None:
                 # the dead queue: if it names a job, the gateway fails it
-                print(f"[worker] refused a message it doesn't understand ({len(msg.body)} bytes)", flush=True)
+                telemetry.log("refused a message it doesn't understand", "ERROR", bytes=len(msg.body))
                 await msg.reject(requeue=False)
                 return
 
@@ -135,25 +151,26 @@ class Worker:
             await job.handle(self.http, self.cfg, parsed, self.publish, retry)
             await msg.ack()
         except (BusLost, *BUS_ERRORS) as e:
-            print(f"[worker] lost the bus during a job ({e!r}); it will be delivered again", flush=True)
+            telemetry.log("lost the bus during a job; it will be delivered again", "WARNING", error=type(e).__name__)
             # usually the delivery went with the connection; if only the confirm was lost, give it back
             with suppress(*BUS_ERRORS):
                 await msg.nack(requeue=True)
         except Exception as e:
-            # a bug: only its type is logged, because its text could hold the URL or the transcript
-            print(f"[worker] {parsed['job_id']}: unexpected {type(e).__name__}", flush=True)
+            # a bug, so no retry
+            telemetry.log("unexpected error", "ERROR", error=type(e).__name__, at=where(e))
+            ops.JOBS.labels("crashed").inc()
             await msg.reject(requeue=False)
 
 
 async def main():
+    telemetry.setup("worker")
     cfg = config.from_env()
-    logging.getLogger("httpx").setLevel(logging.WARNING)  # it logs every URL, and ours are signed
     for name in ("aio_pika", "aiormq"):  # a traceback for every failed reconnect; Worker says it in a line
         logging.getLogger(name).setLevel(logging.CRITICAL)
     stop = asyncio.Event()
     for s in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(s, stop.set)
-    print(f"[worker] speech model {cfg.asr_model}, translation {cfg.translate_mode}", flush=True)
+    telemetry.log("starting", speech_model=cfg.asr_model, translation=cfg.translate_mode)
     worker = None
     serving = asyncio.create_task(ops.serve(cfg.ops_port, lambda: worker is not None and worker.ready()))
     conn = await unless(stop, connect(cfg.bus_url))
@@ -167,7 +184,8 @@ async def main():
         finally:
             await goodbye(conn.close())
     serving.cancel()
-    print("[worker] stopped", flush=True)
+    telemetry.log("stopped")
+    await asyncio.to_thread(telemetry.flush)
 
 
 if __name__ == "__main__":

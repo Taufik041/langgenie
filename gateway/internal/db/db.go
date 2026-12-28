@@ -5,7 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"log"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -40,7 +40,7 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 			pool.Close()
 			return nil, fmt.Errorf("could not reach Postgres: %w", err)
 		}
-		log.Printf("[db] waiting for Postgres (%d/30)", attempt)
+		slog.Info("waiting for Postgres", "attempt", attempt)
 		select {
 		case <-ctx.Done():
 		case <-time.After(2 * time.Second):
@@ -80,7 +80,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 			if _, err := tx.Exec(ctx, string(sql)); err != nil {
 				return fmt.Errorf("migration %s: %w", name, err)
 			}
-			log.Printf("[db] applied %s", name)
+			slog.Info("applied a migration", "name", name)
 		}
 		return nil
 	})

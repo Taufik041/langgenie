@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Taufik041/langgenie/gateway/internal/admin"
@@ -22,6 +24,7 @@ import (
 	"github.com/Taufik041/langgenie/gateway/internal/ids"
 	"github.com/Taufik041/langgenie/gateway/internal/jobs"
 	"github.com/Taufik041/langgenie/gateway/internal/live"
+	"github.com/Taufik041/langgenie/gateway/internal/metrics"
 	"github.com/Taufik041/langgenie/gateway/internal/sweep"
 	"github.com/Taufik041/langgenie/gateway/internal/testenv"
 )
@@ -319,9 +322,22 @@ func TestHealthAndMetrics(t *testing.T) {
 	if r := get(base + "/metrics"); r.Status != 404 {
 		t.Errorf("metrics are public: %d", r.Status)
 	}
-	out := string(get(ops.URL + "/metrics").Raw)
+	prometheus.MustRegister(metrics.Database{Pool: e.Pool})
+	// the queues are measured every few seconds, by a loop that other tests' gateways share
+	consumers := `langgenie_queue_consumers{queue="langgenie.jobs"}`
+	out := ""
+	for range 60 {
+		if out = string(get(ops.URL + "/metrics").Raw); strings.Contains(out, consumers) {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 	for _, want := range []string{`langgenie_http_request_seconds_count{route="POST /v1/speech-to-text",status="200"}`,
-		`langgenie_job_queue_wait_seconds_count{kind="interactive"}`, `langgenie_job_seconds_count{kind="interactive",status="done"}`} {
+		`langgenie_job_queue_wait_seconds_count{kind="interactive"}`, `langgenie_job_seconds_count{kind="interactive",status="done"}`,
+		`langgenie_audio_seconds_total{model="langgenie-od-od-v1"}`, `langgenie_charged_rupees_total{model="langgenie-od-od-v1"}`,
+		consumers, `langgenie_jobs_unfinished{kind="batch",status="queued"} 0`,
+		`langgenie_oldest_queued_job_seconds{kind="interactive"} 0`, "langgenie_outbox_jobs 0", "langgenie_postgres_up 1",
+		"langgenie_event_streams_open ", `langgenie_job_failures_total{code="timeout"}`, "langgenie_dead_letters_total"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %s", want)
 		}

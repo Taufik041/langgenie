@@ -208,7 +208,12 @@ func (e *Env) Speech(url, key string, audio []byte, fields map[string]string) Re
 
 // Publish puts a raw message on a queue, as a worker would.
 func (e *Env) Publish(queue string, body []byte) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	return e.PublishFrom(context.Background(), queue, body)
+}
+
+// PublishFrom also carries the context's trace.
+func (e *Env) PublishFrom(from context.Context, queue string, body []byte) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(from), 20*time.Second)
 	defer cancel()
 	result := errors.New("never connected")
 	bus.Run(ctx, e.Cfg.BusURL, "test", func(ctx context.Context, ch *amqp.Channel) error {

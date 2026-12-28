@@ -4,7 +4,9 @@ import time
 from dataclasses import dataclass
 
 import httpx
+from opentelemetry.trace import SpanKind
 
+import telemetry
 from worker import ops
 from worker.audio import RATE, split, to_wav
 from worker.errors import Permanent, Temporary
@@ -22,7 +24,8 @@ class Output:
 async def call(http, url, **request) -> dict:
     name, began, ok = url.rsplit("/", 1)[1], time.monotonic(), False
     try:
-        body = await post(http, url, **request)
+        with telemetry.span(name, SpanKind.CLIENT):
+            body = await post(http, url, **request)
         ok = True
         return body
     finally:
@@ -31,7 +34,7 @@ async def call(http, url, **request) -> dict:
 
 async def post(http, url, **request) -> dict:
     try:
-        r = await http.post(url, **request)
+        r = await http.post(url, headers=telemetry.headers(), **request)
     except httpx.TimeoutException:
         raise Temporary("model_timeout") from None
     except httpx.TransportError:
@@ -39,7 +42,7 @@ async def post(http, url, **request) -> dict:
     if r.status_code == 429 or r.status_code >= 500:
         raise Temporary("model_unavailable")
     if r.status_code != 200:
-        raise Permanent(f"the model server answered {r.status_code}: {r.text[:300]}")
+        raise Permanent(f"the model server answered {r.status_code}: {explanation(r)}")
     try:
         streamed = r.headers.get("content-type", "").startswith("text/event-stream")
         body = read_stream(r.text) if streamed else r.json()
@@ -48,6 +51,17 @@ async def post(http, url, **request) -> dict:
     if not isinstance(body, dict) or not isinstance(body.get("text"), str):
         raise Permanent("the model server's answer has no text")
     return body
+
+
+def explanation(r) -> str:
+    """The server's own words for an error, for the log. Not the whole answer: an answer about an
+    invalid request can quote the request, which for a translation is the transcript."""
+    try:
+        body = r.json()
+        words = body.get("detail") or body.get("message") or body.get("error", {}).get("message")
+    except (ValueError, AttributeError):
+        return ""
+    return words[:300] if isinstance(words, str) else ""
 
 
 def read_stream(text) -> dict:
@@ -92,8 +106,7 @@ async def speech(http, cfg, samples, endpoint) -> Output:
         return out
     if seconds < SHORTEST_SPLIT:
         ops.CUT_OFF.labels("kept").inc()
-        print(f"[worker] the model filled its whole answer with {seconds:.1f}s of audio; keeping what it wrote",
-              flush=True)
+        telemetry.log("the model filled its whole answer; keeping what it wrote", "WARNING", audio_seconds=seconds)
         return out
     ops.CUT_OFF.labels("split").inc()
     cut = split(samples, seconds * 0.35, seconds * 0.65)[0][1]

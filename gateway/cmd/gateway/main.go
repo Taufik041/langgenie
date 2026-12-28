@@ -8,7 +8,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -17,10 +17,11 @@ import (
 	"github.com/Taufik041/langgenie/gateway/internal/app"
 	"github.com/Taufik041/langgenie/gateway/internal/config"
 	"github.com/Taufik041/langgenie/gateway/internal/db"
+	"github.com/Taufik041/langgenie/gateway/internal/logs"
+	"github.com/Taufik041/langgenie/gateway/internal/tracing"
 )
 
 func main() {
-	log.SetFlags(log.LstdFlags | log.LUTC)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	switch {
@@ -35,19 +36,30 @@ func main() {
 }
 
 func serve(ctx context.Context) {
+	logs.Setup(os.Stdout)
 	cfg, err := config.FromEnv()
 	if err != nil {
-		log.Fatalf("[gateway] settings:\n%v", err)
+		fmt.Fprintln(os.Stderr, err) // one setting a line, for whoever is starting it
+		os.Exit(1)
 	}
-	if err := app.Run(ctx, cfg); err != nil && ctx.Err() == nil {
-		log.Fatalf("[gateway] %v", err)
+	flush, err := tracing.Setup(ctx)
+	if err != nil {
+		slog.Error("tracing", "error", err)
+		os.Exit(1)
+	}
+	err = app.Run(ctx, cfg)
+	flush()
+	if err != nil && ctx.Err() == nil {
+		slog.Error("the gateway failed", "error", err)
+		os.Exit(1)
 	}
 }
 
 func runAdmin(ctx context.Context, args []string) {
 	pool, err := db.Open(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
-		log.Fatal(err)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 	defer pool.Close()
 	said, err := admin.Run(ctx, pool, args)

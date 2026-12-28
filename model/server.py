@@ -7,12 +7,18 @@ import io
 import os
 import sys
 import threading
+import time
 import wave
 from contextlib import asynccontextmanager
 
 import numpy as np
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from opentelemetry.trace import SpanKind
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel
+
+import telemetry
+from model import metrics
 
 SAMPLE_RATE = 16_000
 MAX_SECONDS = 30  # Whisper's window
@@ -20,16 +26,21 @@ MAX_SECONDS = 30  # Whisper's window
 
 def load():
     """(speech, translator) from the environment; either can be None."""
+    from transformers.utils import logging as quiet
+
     from model.speech import Speech
     from model.translate import Translator
+
+    quiet.set_verbosity_error()  # its hints about arguments, on every request
+    quiet.disable_progress_bar()
 
     env = {k: os.environ.get(k) or None for k in ("ASR_MODEL", "ASR_REVISION", "ASR_BASE_MODEL", "MT_MODEL")}
     speech = Speech(env["ASR_MODEL"], env["ASR_REVISION"], env["ASR_BASE_MODEL"]) if env["ASR_MODEL"] else None
     translator = Translator(env["MT_MODEL"]) if env["MT_MODEL"] else None
     for m in filter(None, (speech, translator)):
-        print(f"[model] loaded {m.name} {m.revision}", flush=True)
+        telemetry.log("model loaded", model=m.name, revision=m.revision)
     if not (speech or translator):
-        sys.exit("[model] nothing to serve: set ASR_MODEL or MT_MODEL")
+        sys.exit("nothing to serve: set ASR_MODEL or MT_MODEL")
     return speech, translator
 
 
@@ -61,9 +72,32 @@ def create_app(load=load) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
         models["speech"], models["translator"] = load()
+        for kind, m in models.items():
+            metrics.LOADED.labels(kind).set(m is not None)
         yield
+        telemetry.flush()
 
-    app = FastAPI(title="langgenie model server", lifespan=lifespan)
+    # its own telemetry records the text of errors, which can quote what was said
+    app = FastAPI(title="langgenie model server", lifespan=lifespan,
+                  telemetry={"tracing": False, "metrics": False, "logs": False})
+
+    @app.middleware("http")
+    async def observed(request: Request, call_next):
+        call = metrics.CALLS.get(request.url.path)
+        if call is None:
+            return await call_next(request)
+        headers, began = request.headers, time.monotonic()
+        status = 500  # what the client gets if this raises
+        with (telemetry.job(headers.get(telemetry.JOB_HEADER, "")[:64]),
+              telemetry.span(call, SpanKind.SERVER, headers.get(telemetry.HEADER))):
+            try:
+                response = await call_next(request)
+                status = response.status_code
+                return response
+            finally:
+                seconds = time.monotonic() - began
+                metrics.SECONDS.labels(call, status).observe(seconds)
+                telemetry.log("answered", call=call, status=status, seconds=round(seconds, 3))
 
     def pick(kind, name):
         m = models[kind]
@@ -74,10 +108,15 @@ def create_app(load=load) -> FastAPI:
     def run(m, *args, **kwargs):
         from model.speech import CannotDo
         try:
-            with busy:
-                return m.run(*args, **kwargs)
+            with metrics.WAITING.track_inprogress(), telemetry.span("wait for the model"):
+                busy.acquire()
+            try:
+                with metrics.RUNNING.track_inprogress(), telemetry.span("run the model", model=m.name):
+                    return m.run(*args, **kwargs)
+            finally:
+                busy.release()
         except CannotDo as e:
-            print(f"[model] {e}", flush=True)
+            telemetry.log("refused", "WARNING", reason=str(e))
             raise HTTPException(400, str(e)) from None
 
     def speech(file, model, language, task):
@@ -104,4 +143,18 @@ def create_app(load=load) -> FastAPI:
     async def health():
         return {"status": "ok", "models": [{"id": m.name, "revision": m.revision} for m in models.values() if m]}
 
+    @app.get("/metrics")
+    def prometheus():
+        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
     return app
+
+
+def main():
+    import uvicorn
+    telemetry.setup("model")
+    uvicorn.run(create_app(), host="0.0.0.0", port=9000, log_config=None, access_log=False)
+
+
+if __name__ == "__main__":
+    main()

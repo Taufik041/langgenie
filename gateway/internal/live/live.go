@@ -9,7 +9,7 @@ package live
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -88,7 +88,7 @@ func (h *Hub) Listen(ctx context.Context, url string) {
 		if ctx.Err() != nil {
 			return
 		}
-		log.Printf("[live] listener lost its connection (%v); reconnecting in %s", err, delay)
+		slog.Warn("listener lost its connection; reconnecting", "error", err, "in", delay.String())
 		select {
 		case <-ctx.Done():
 		case <-time.After(delay):

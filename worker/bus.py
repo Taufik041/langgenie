@@ -4,6 +4,8 @@ import json
 
 from aio_pika import DeliveryMode, ExchangeType, Message
 
+import telemetry
+
 VERSION = 1
 JOBS_QUEUE = "langgenie.jobs"
 BATCH_QUEUE = "langgenie.jobs.batch"
@@ -82,4 +84,4 @@ def failed(job, code, message):
 
 def message(body) -> Message:
     return Message(json.dumps(body, ensure_ascii=False).encode(), content_type="application/json",
-                   delivery_mode=DeliveryMode.PERSISTENT)
+                   delivery_mode=DeliveryMode.PERSISTENT, headers=telemetry.carry())

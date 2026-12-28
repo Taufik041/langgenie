@@ -4,7 +4,7 @@ package storage
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/url"
 	"time"
 
@@ -59,7 +59,7 @@ func (s *Store) EnsureBucket(ctx context.Context) error {
 		if attempt == 30 || ctx.Err() != nil {
 			return fmt.Errorf("could not reach object storage: %w", err)
 		}
-		log.Printf("[storage] waiting for object storage (%d/30)", attempt)
+		slog.Info("waiting for object storage", "attempt", attempt)
 		select {
 		case <-ctx.Done():
 		case <-time.After(2 * time.Second):
@@ -77,7 +77,7 @@ func (s *Store) ensureBucket(ctx context.Context) error {
 	rules.Rules = []lifecycle.Rule{{ID: "forgotten-audio", Status: "Enabled",
 		RuleFilter: lifecycle.Filter{Prefix: "audio/"}, Expiration: lifecycle.Expiration{Days: 3}}}
 	if err := s.client.SetBucketLifecycle(ctx, s.bucket, rules); err != nil {
-		log.Printf("[storage] could not set the bucket's expiry rule: %v", err)
+		slog.Warn("could not set the bucket's expiry rule", "error", err)
 	}
 	return nil
 }

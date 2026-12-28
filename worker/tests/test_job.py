@@ -5,6 +5,7 @@ import httpx
 import numpy as np
 import pytest
 
+import telemetry
 from worker import audio, job, models
 from worker.config import Config
 from worker.tests.schema import load, valid
@@ -197,3 +198,16 @@ async def test_one_failing_chunk_cancels_the_rest(monkeypatch):
     async with asyncio.timeout(10):
         types, _ = await World(tone(40)).run()
     assert types[-1] == "job.retrying" and running == 0
+
+
+async def test_the_model_server_learns_the_job_but_errors_never_quote_the_request():
+    seen = {}
+
+    def answer(request):
+        seen.update(request.headers)
+        return httpx.Response(422, json={"detail": [{"input": "secret words"}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
+        with telemetry.job("req_1"), pytest.raises(models.Permanent) as e:
+            await models.translate_text(http, CASCADE, "secret words")
+    assert seen["x-job-id"] == "req_1" and "secret" not in str(e.value)

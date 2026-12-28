@@ -8,8 +8,12 @@ import (
 	"strconv"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/Taufik041/langgenie/gateway/internal/events"
 	"github.com/Taufik041/langgenie/gateway/internal/jobs"
+	"github.com/Taufik041/langgenie/gateway/internal/metrics"
+	"github.com/Taufik041/langgenie/gateway/internal/tracing"
 )
 
 // result is the documented response of the speech endpoints.
@@ -67,6 +71,7 @@ func (s *Server) find(w http.ResponseWriter, r *http.Request) (jobs.Job, bool) {
 		unavailable(w, r, err)
 		return job, false
 	}
+	trace.SpanFromContext(r.Context()).SetAttributes(tracing.JobID(job.ID))
 	return job, true
 }
 
@@ -139,6 +144,8 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
 			h.Set("X-Accel-Buffering", "no")
 			w.WriteHeader(http.StatusOK)
 			started = true
+			metrics.EventStreams.Inc()
+			defer metrics.EventStreams.Dec()
 		}
 		for _, e := range evs {
 			if err := writeEvent(w, e); err != nil {

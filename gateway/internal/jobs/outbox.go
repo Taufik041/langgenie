@@ -10,8 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Taufik041/langgenie/gateway/internal/bus"
+	"github.com/Taufik041/langgenie/gateway/internal/tracing"
 )
 
 const (
@@ -62,6 +64,7 @@ type outboxRow struct {
 	Batch          bool
 	AudioKey       string
 	Deadline       time.Time
+	TraceContext   string
 }
 
 // publishBatch publishes some rows and deletes those the broker confirmed. SKIP LOCKED lets
@@ -71,7 +74,8 @@ func publishBatch(ctx context.Context, pool *pgxpool.Pool, signer Signer, pub *b
 	n := 0
 	var failed error
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT o.id, j.id, j.status, j.task, j.with_timestamps, j.batch, j.audio_key, j.deadline_at
+		rows, err := tx.Query(ctx, `SELECT o.id, j.id, j.status, j.task, j.with_timestamps, j.batch, j.audio_key, j.deadline_at,
+				o.trace_context
 			FROM outbox o JOIN jobs j ON j.id = o.job_id ORDER BY o.id LIMIT $1 FOR UPDATE OF o SKIP LOCKED`, outboxBatch)
 		if err != nil {
 			return err
@@ -97,10 +101,13 @@ func publishBatch(ctx context.Context, pool *pgxpool.Pool, signer Signer, pub *b
 	return n, errors.Join(err, failed)
 }
 
-func publishJob(ctx context.Context, signer Signer, pub *bus.Publisher, row outboxRow) error {
+func publishJob(ctx context.Context, signer Signer, pub *bus.Publisher, row outboxRow) (err error) {
 	if row.Status != Queued {
 		return nil // it failed while waiting here: nothing to run
 	}
+	ctx, span := tracing.Start(tracing.Resume(ctx, row.TraceContext), "publish job", trace.SpanKindProducer,
+		tracing.JobID(row.JobID))
+	defer func() { tracing.End(span, err) }()
 	// the URL is signed now rather than stored, and lasts as long as the job may
 	url, err := signer.SignedURL(ctx, row.AudioKey, time.Until(row.Deadline)+urlGrace)
 	if err != nil {

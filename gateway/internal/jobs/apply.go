@@ -5,18 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Taufik041/langgenie/gateway/internal/bus"
 	"github.com/Taufik041/langgenie/gateway/internal/credits"
 	"github.com/Taufik041/langgenie/gateway/internal/events"
 	"github.com/Taufik041/langgenie/gateway/internal/metrics"
+	"github.com/Taufik041/langgenie/gateway/internal/tracing"
 )
 
 type donePayload struct {
@@ -42,17 +45,23 @@ type audioPayload struct {
 func HandleEvent(ctx context.Context, pool *pgxpool.Pool, body []byte) error {
 	var ev bus.Event
 	if err := json.Unmarshal(body, &ev); err != nil || ev.Version != bus.Version || ev.JobID == "" || ev.Key == "" {
-		log.Printf("[jobs] dropped an unreadable event (%d bytes)", len(body))
+		slog.WarnContext(ctx, "dropped an unreadable event", "bytes", len(body))
 		return nil
+	}
+	if ev.Type != events.ChunkDone { // a long file has hundreds, and the worker's spans show them
+		var span trace.Span
+		ctx, span = tracing.Start(ctx, "record event", trace.SpanKindConsumer, tracing.JobID(ev.JobID),
+			attribute.String("type", ev.Type))
+		defer span.End()
 	}
 	before, err := apply(ctx, pool, ev)
 	if err == nil && before != nil {
-		observe(*before, ev.Type)
+		observe(ctx, *before, ev.Type, ev.Payload)
 	}
 	if !unusable(err) {
 		return err
 	}
-	log.Printf("[jobs] %s: unusable %s event: %s", ev.JobID, ev.Type, reason(err))
+	slog.WarnContext(ctx, "unusable event", "job_id", ev.JobID, "type", ev.Type, "reason", reason(err))
 	if ev.Type == events.JobDone || ev.Type == events.JobFailed {
 		return Fail(ctx, pool, ev.JobID, CodeInferenceFailed, "The model returned an unusable result.")
 	}
@@ -86,18 +95,30 @@ func parse(ev bus.Event, into any) error {
 	return nil
 }
 
-// observe counts an event that changed a job. before is the job as it was.
-func observe(before Job, typ string) {
-	kind, age := metrics.Kind(before.Batch), time.Since(before.CreatedAt).Seconds()
-	switch {
-	case typ == events.JobStarted && before.Status == Queued:
-		metrics.QueueWaitSeconds.WithLabelValues(kind).Observe(age)
-	case typ == events.JobRetrying:
+// observe counts and logs an event that changed a job. before is the job as it was.
+func observe(ctx context.Context, before Job, typ string, payload json.RawMessage) {
+	kind, age := metrics.Kind(before.Batch), time.Since(before.CreatedAt)
+	switch typ {
+	case events.JobStarted:
+		if before.Status == Queued {
+			metrics.Observe(ctx, metrics.QueueWaitSeconds.WithLabelValues(kind), age)
+		}
+	case events.JobRetrying:
 		metrics.Retries.Inc()
-	case typ == events.JobDone:
-		metrics.JobSeconds.WithLabelValues(kind, Done).Observe(age)
-	case typ == events.JobFailed:
-		metrics.JobSeconds.WithLabelValues(kind, Failed).Observe(age)
+	case events.JobDone:
+		var p donePayload
+		_ = json.Unmarshal(payload, &p) // finish has already read it
+		metrics.Observe(ctx, metrics.JobSeconds.WithLabelValues(kind, Done), age)
+		metrics.AudioSeconds.WithLabelValues(before.ModelID).Add(float64(p.DurationMS) / 1000)
+		metrics.ChargedRupees.WithLabelValues(before.ModelID).Add(
+			float64(credits.Price(p.DurationMS, before.Model().PerHourMicro)) / 1e6)
+		slog.InfoContext(ctx, "job done", "job_id", before.ID, "seconds", age.Seconds(), "audio_ms", p.DurationMS)
+	case events.JobFailed:
+		var p failedPayload
+		_ = json.Unmarshal(payload, &p)
+		metrics.Observe(ctx, metrics.JobSeconds.WithLabelValues(kind, Failed), age)
+		metrics.JobFailures.WithLabelValues(metrics.FailureCode(p.Code)).Inc()
+		slog.WarnContext(ctx, "job failed", "job_id", before.ID, "seconds", age.Seconds(), "code", metrics.FailureCode(p.Code))
 	}
 }
 
@@ -153,7 +174,7 @@ func apply(ctx context.Context, pool *pgxpool.Pool, ev bus.Event) (*Job, error) 
 func lockUnfinished(ctx context.Context, tx pgx.Tx, id string) (*Job, error) {
 	job, err := one(ctx, tx, `WHERE id = $1 FOR UPDATE`, id)
 	if errors.Is(err, ErrNotFound) {
-		log.Printf("[jobs] dropped an event for an unknown job")
+		slog.WarnContext(ctx, "dropped an event for an unknown job")
 		return nil, nil
 	}
 	if err != nil || job.Finished() {
@@ -200,31 +221,33 @@ func markFailed(ctx context.Context, tx pgx.Tx, id string, p failedPayload) erro
 // Fail ends an unfinished job from the gateway's side.
 func Fail(ctx context.Context, pool *pgxpool.Pool, id, code, message string) error {
 	var before *Job
+	p := failedPayload{Code: code, Message: message}
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		job, err := lockUnfinished(ctx, tx, id)
 		if err != nil || job == nil {
 			return err
 		}
 		before = job
-		p := failedPayload{Code: code, Message: message}
 		if _, err := events.Append(ctx, tx, id, "failed", events.JobFailed, p); err != nil {
 			return err
 		}
 		return markFailed(ctx, tx, id, p)
 	})
 	if err == nil && before != nil {
-		observe(*before, events.JobFailed)
+		payload, _ := json.Marshal(p)
+		observe(ctx, *before, events.JobFailed, payload)
 	}
 	return err
 }
 
 // HandleDead fails a job whose message the broker gave up on: it kept taking its worker down.
 func HandleDead(ctx context.Context, pool *pgxpool.Pool, body []byte) error {
+	metrics.DeadLetters.Inc()
 	var job bus.Job
 	if err := json.Unmarshal(body, &job); err != nil || job.JobID == "" {
-		log.Printf("[jobs] dropped an unreadable dead letter (%d bytes)", len(body))
+		slog.WarnContext(ctx, "dropped an unreadable dead letter", "bytes", len(body))
 		return nil
 	}
-	log.Printf("[jobs] %s: dead-lettered", job.JobID)
+	slog.ErrorContext(ctx, "job dead-lettered: it kept taking its worker down", "job_id", job.JobID)
 	return Fail(ctx, pool, job.JobID, CodeInferenceFailed, "The audio could not be processed.")
 }

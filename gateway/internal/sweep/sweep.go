@@ -5,7 +5,7 @@ package sweep
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,7 +30,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, store Store) {
 	defer tick.Stop()
 	for {
 		if err := Once(ctx, pool, store); err != nil && ctx.Err() == nil {
-			log.Printf("[sweep] %v", err)
+			slog.Warn("the sweep failed; it runs again soon", "error", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -59,7 +59,7 @@ func failOverdue(ctx context.Context, pool *pgxpool.Pool) error {
 		if err := jobs.Fail(ctx, pool, id, jobs.CodeTimeout, "The request was not finished in time."); err != nil {
 			return err
 		}
-		log.Printf("[sweep] %s: past its deadline", id)
+		slog.Warn("job past its deadline", "job_id", id)
 	}
 	return nil
 }

@@ -6,16 +6,22 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Taufik041/langgenie/gateway/internal/metrics"
+	"github.com/Taufik041/langgenie/gateway/internal/tracing"
 )
 
 // Ops serves health and metrics on their own port, which stays inside the deployment.
 func (s *Server) Ops() http.Handler {
 	mux := http.NewServeMux()
 	s.health(mux)
-	mux.Handle("GET /metrics", promhttp.Handler())
+	// OpenMetrics is the format that carries exemplars: the trace of a slow request
+	mux.Handle("GET /metrics", promhttp.HandlerFor(prometheus.DefaultGatherer, promhttp.HandlerOpts{EnableOpenMetrics: true}))
 	return mux
 }
 
@@ -56,15 +62,30 @@ func (w *statusRecorder) WriteHeader(status int) {
 // Unwrap lets http.ResponseController reach the connection, to flush and set deadlines.
 func (w *statusRecorder) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// measured times every request except event streams, which last as long as their job.
-func measured(next http.Handler) http.Handler {
+// observed traces and times every request except health checks. Event streams last as long as their
+// job, so they are traced but not timed. A trace always starts here: callers can't choose its ID.
+func observed(next *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		began := time.Now()
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(rec, r)
-		if rec.Header().Get("Content-Type") == eventStream {
+		_, route := next.Handler(r)
+		if route == "GET /healthz" || route == "GET /readyz" {
+			next.ServeHTTP(w, r)
 			return
 		}
-		metrics.RequestSeconds.WithLabelValues(r.Pattern, strconv.Itoa(rec.status)).Observe(time.Since(began).Seconds())
+		name := route
+		if name == "/" {
+			name = "unknown route"
+		}
+		ctx, span := tracing.Start(r.Context(), name, trace.SpanKindServer, attribute.String("http.route", route))
+		defer span.End()
+		began := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r.WithContext(ctx))
+		span.SetAttributes(attribute.Int("http.response.status_code", rec.status))
+		if rec.status >= 500 {
+			span.SetStatus(codes.Error, "")
+		}
+		if rec.Header().Get("Content-Type") != eventStream {
+			metrics.Observe(ctx, metrics.RequestSeconds.WithLabelValues(route, strconv.Itoa(rec.status)), time.Since(began))
+		}
 	})
 }

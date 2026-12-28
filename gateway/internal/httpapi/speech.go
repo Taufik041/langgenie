@@ -5,12 +5,16 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/Taufik041/langgenie/gateway/internal/ids"
 	"github.com/Taufik041/langgenie/gateway/internal/jobs"
+	"github.com/Taufik041/langgenie/gateway/internal/tracing"
 )
 
 const maxIdempotencyKey = 255
@@ -66,11 +70,15 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, endpoint string)
 	if job, err := jobs.Replay(r.Context(), s.Pool, n); !errors.Is(err, jobs.ErrNotFound) {
 		return job, err
 	}
-	if err := s.Store.PutFile(r.Context(), n.AudioKey, up.path); err != nil {
+	store, span := tracing.Start(r.Context(), "store audio", trace.SpanKindClient, attribute.Int64("bytes", up.size))
+	err = s.Store.PutFile(store, n.AudioKey, up.path)
+	tracing.End(span, err)
+	if err != nil {
 		return jobs.Job{}, fmt.Errorf("store audio: %w", err)
 	}
 	job, created, err := jobs.Create(r.Context(), s.Pool, n)
 	if created {
+		trace.SpanFromContext(r.Context()).SetAttributes(tracing.JobID(job.ID))
 		s.Kick()
 		return job, nil
 	}
@@ -85,7 +93,7 @@ func (s *Server) discard(ctx context.Context, audioKey string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if err := s.Store.Delete(ctx, audioKey); err != nil {
-		log.Printf("[http] could not remove an unused upload: %v", err)
+		slog.WarnContext(ctx, "could not remove an unused upload", "error", err)
 	}
 }
 

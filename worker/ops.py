@@ -2,7 +2,7 @@
 import asyncio
 from contextlib import suppress
 
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 
 SECONDS = (.1, .25, .5, 1, 2.5, 5, 10, 20, 40, 80, 160, 300)
 MODEL_SECONDS = Histogram("langgenie_model_seconds", "Time of one call to a model server.", ["call", "ok"],
@@ -11,6 +11,15 @@ DECODE_SECONDS = Histogram("langgenie_decode_seconds", "Time to decode an upload
 CUT_OFF = Counter("langgenie_cut_off_answers", "Answers that ran out of room: split and run again, or kept.",
                   ["action"])
 JOBS = Counter("langgenie_worker_jobs", "Attempts at jobs, by how they ended.", ["ending"])
+RUNNING = Gauge("langgenie_worker_jobs_running", "Jobs in progress.", ["queue"])
+SLOTS = Gauge("langgenie_worker_slots", "Jobs this worker takes at once.", ["queue"])
+for call in ("transcriptions", "translations", "translate"):  # so that a graph starts at zero, not at nothing
+    for ok in (True, False):
+        MODEL_SECONDS.labels(call, ok)
+for action in ("split", "kept"):
+    CUT_OFF.labels(action)
+for ending in ("done", "bad_audio", "failed", "retried", "crashed"):
+    JOBS.labels(ending)
 
 
 async def serve(port, ready):

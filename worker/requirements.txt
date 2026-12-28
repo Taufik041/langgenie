@@ -2,3 +2,5 @@ aio-pika>=9.5
 httpx>=0.27
 numpy>=2.0
 prometheus-client>=0.21
+opentelemetry-sdk>=1.30
+opentelemetry-exporter-otlp-proto-http>=1.30

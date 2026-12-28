@@ -5,13 +5,14 @@ package app
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/Taufik041/langgenie/gateway/internal/bus"
 	"github.com/Taufik041/langgenie/gateway/internal/config"
@@ -45,7 +46,7 @@ func Run(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	metrics.WatchOutbox(pool)
+	prometheus.MustRegister(metrics.Database{Pool: pool})
 	return Serve(ctx, cfg, pool, store, listener)
 }
 
@@ -67,7 +68,7 @@ func Serve(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, store *st
 		ops := &http.Server{Addr: cfg.OpsAddr, Handler: api.Ops(), ReadHeaderTimeout: 10 * time.Second}
 		go func() {
 			if err := ops.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-				log.Printf("[gateway] health and metrics: %v", err)
+				slog.Error("health and metrics stopped", "error", err)
 			}
 		}()
 		defer ops.Close()
@@ -79,6 +80,7 @@ func Serve(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, store *st
 	var wg sync.WaitGroup
 	wg.Go(func() { hub.Listen(loops, cfg.DatabaseURL) })
 	wg.Go(func() { sweep.Run(loops, pool, store) })
+	wg.Go(func() { bus.Watch(loops, cfg.BusURL) })
 	wg.Go(func() { jobs.RunOutbox(loops, pool, store, cfg.BusURL, kick) })
 	wg.Go(func() {
 		bus.Consume(loops, cfg.BusURL, bus.EventsQueue, func(ctx context.Context, body []byte) error {
@@ -93,13 +95,13 @@ func Serve(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, store *st
 
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
-	log.Printf("[gateway] listening on %s", listener.Addr())
+	slog.Info("listening", "address", listener.Addr().String())
 
 	var err error
 	select {
 	case err = <-served:
 	case <-ctx.Done():
-		log.Printf("[gateway] stopping")
+		slog.Info("stopping")
 		close(draining)
 		grace, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.WaitTimeout+5*time.Second)
 		err = server.Shutdown(grace)

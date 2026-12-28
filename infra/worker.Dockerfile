@@ -4,6 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -r
 WORKDIR /app
 COPY worker/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+COPY telemetry/ telemetry/
 COPY worker/ worker/
 RUN useradd --uid 10001 app
 USER app

@@ -5,7 +5,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -13,6 +13,7 @@ import (
 
 	"github.com/Taufik041/langgenie/gateway/internal/jobs"
 	"github.com/Taufik041/langgenie/gateway/internal/live"
+	"github.com/Taufik041/langgenie/gateway/internal/metrics"
 	"github.com/Taufik041/langgenie/gateway/internal/storage"
 )
 
@@ -27,7 +28,7 @@ type Server struct {
 }
 
 func (s *Server) Handler() http.Handler {
-	mux := http.NewServeMux()
+	mux := routes{http.NewServeMux()}
 
 	for _, m := range jobs.Models {
 		mux.HandleFunc("POST "+m.Endpoint, s.withKey(s.speech(m.Endpoint)))
@@ -48,11 +49,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /app/v1/requests/{id}", s.withSession(s.getRequest))
 	mux.HandleFunc("GET /app/v1/requests/{id}/events", s.withSession(s.streamEvents))
 
-	s.health(mux)
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	s.health(mux.ServeMux)
+	mux.ServeMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "not_found", "No such endpoint.")
 	})
-	return measured(mux)
+	return observed(mux.ServeMux)
+}
+
+// routes is a mux whose routes are in the metrics before their first request.
+type routes struct{ *http.ServeMux }
+
+func (m routes) HandleFunc(pattern string, h http.HandlerFunc) {
+	metrics.RequestSeconds.WithLabelValues(pattern, "200")
+	m.ServeMux.HandleFunc(pattern, h)
 }
 
 func respond(w http.ResponseWriter, status int, body any) {
@@ -75,7 +84,7 @@ func fail(w http.ResponseWriter, status int, code, message string) {
 // unavailable answers for a dependency that is down. The cause is logged, not shown.
 func unavailable(w http.ResponseWriter, r *http.Request, err error) {
 	if r.Context().Err() == nil { // otherwise the client left, which is no fault of ours
-		log.Printf("[http] %s: %v", r.Pattern, err)
+		slog.ErrorContext(r.Context(), "request failed", "route", r.Pattern, "error", err)
 	}
 	fail(w, http.StatusServiceUnavailable, "unavailable", "The service is temporarily unavailable. Safe to retry.")
 }

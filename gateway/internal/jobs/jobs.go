@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Taufik041/langgenie/gateway/internal/events"
+	"github.com/Taufik041/langgenie/gateway/internal/tracing"
 )
 
 const (
@@ -149,14 +151,18 @@ func Create(ctx context.Context, pool *pgxpool.Pool, n New) (Job, bool, error) {
 			"model": n.Model.ID, "source": n.Source, "bytes": n.AudioBytes}); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO outbox (job_id) VALUES ($1)`, n.ID); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO outbox (job_id, trace_context) VALUES ($1, $2)`, n.ID, tracing.Carry(ctx)); err != nil {
 			return err
 		}
 		job, err = one(ctx, tx, `WHERE id = $1`, n.ID)
 		created = err == nil
 		return err
 	})
-	return job, created && err == nil, err
+	created = created && err == nil
+	if created {
+		slog.InfoContext(ctx, "job created", "job_id", job.ID, "model", job.ModelID, "source", job.Source, "async", job.Batch)
+	}
+	return job, created, err
 }
 
 // transition moves a job to a status only from one of allowedFrom, and reports whether it moved.

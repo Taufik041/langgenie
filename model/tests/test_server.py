@@ -1,4 +1,5 @@
 import io
+import json
 import wave
 
 import numpy as np
@@ -113,3 +114,15 @@ def test_prompt_depends_on_the_generation_config():
     for task, language in (("transcribe", "bn"), ("translate", None)):
         with pytest.raises(CannotDo, match="ASR_BASE_MODEL"):
             speech.prompt(task, language)
+
+
+def test_metrics_and_logs(client, capsys):
+    client.post("/v1/audio/transcriptions", files={"file": ("a.wav", wav())}, data={"model": "me/whisper"},
+                headers={"x-job-id": "req_1", "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"})
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert (line["msg"], line["job_id"], line["trace_id"]) == ("answered", "req_1", "4bf92f3577b34da6a3ce929d0e0e4736")
+    out = client.get("/metrics").text
+    for want in ('langgenie_model_server_seconds_count{call="transcriptions",status="200"}',
+                 'langgenie_model_server_loaded{kind="speech"} 1.0', "langgenie_model_server_waiting 0.0",
+                 "langgenie_model_server_running 0.0"):
+        assert want in out
