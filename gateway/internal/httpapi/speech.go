@@ -44,6 +44,15 @@ func (s *Server) playground(w http.ResponseWriter, r *http.Request) {
 // submit turns an upload into a job. The audio is stored first, so a job never lacks its file; a
 // refused job's file is removed again.
 func (s *Server) submit(w http.ResponseWriter, r *http.Request, endpoint string) (jobs.Job, error) {
+	// a slow upload may take minutes; one that never ends may not
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(uploadTimeout))
+	// a repeat of an earlier request is answered whatever the limits say
+	if r.Header.Get("Idempotency-Key") == "" {
+		if err := jobs.Precheck(r.Context(), s.Pool, callerOf(r).workspaceID); err != nil {
+			drain(r.Body)
+			return jobs.Job{}, err
+		}
+	}
 	up, err := receive(w, r)
 	defer up.remove()
 	if err != nil {
@@ -144,6 +153,10 @@ var refusals = map[error]*apiError{
 }
 
 func isRefusal(err error) bool {
+	var limited jobs.RateLimited
+	if errors.As(err, &limited) {
+		return true
+	}
 	for known := range refusals {
 		if errors.Is(err, known) {
 			return true
@@ -157,6 +170,11 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, err error) {
 	var api *apiError
 	if errors.As(err, &api) {
 		fail(w, api.status, api.code, api.message)
+		return
+	}
+	var limited jobs.RateLimited
+	if errors.As(err, &limited) {
+		fail(w, http.StatusTooManyRequests, "rate_limited", limited.Error())
 		return
 	}
 	for known, api := range refusals {

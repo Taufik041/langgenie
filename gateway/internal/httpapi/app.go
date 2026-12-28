@@ -5,12 +5,14 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Taufik041/langgenie/gateway/internal/accounts"
 	"github.com/Taufik041/langgenie/gateway/internal/credits"
 	"github.com/Taufik041/langgenie/gateway/internal/jobs"
 	"github.com/Taufik041/langgenie/gateway/internal/keys"
+	"github.com/Taufik041/langgenie/gateway/internal/limits"
 )
 
 func readJSON(w http.ResponseWriter, r *http.Request, into any) bool {
@@ -43,6 +45,9 @@ func (s *Server) signup(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
+	if !s.attempt(w, r, "signup", in.Email) {
+		return
+	}
 	u, token, err := accounts.Create(r.Context(), s.Pool, accounts.Signup(in))
 	var invalid accounts.InvalidError
 	switch {
@@ -62,6 +67,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
+	if !s.attempt(w, r, "login", in.Email) {
+		return
+	}
 	u, token, err := accounts.Login(r.Context(), s.Pool, in.Email, in.Password)
 	switch {
 	case errors.Is(err, accounts.ErrBadLogin):
@@ -71,6 +79,25 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	default:
 		signedIn(w, http.StatusOK, u, token)
 	}
+}
+
+// attempt counts a login or signup, and answers 429 when there were too many. The web server says
+// where the request came from.
+func (s *Server) attempt(w http.ResponseWriter, r *http.Request, action, email string) bool {
+	email = strings.ToValidUTF8(strings.ReplaceAll(accounts.NormalizeEmail(email), "\x00", ""), "")
+	if len(email) > 200 {
+		fail(w, http.StatusBadRequest, "invalid_request", "Enter a valid email address.")
+		return false
+	}
+	ok, err := limits.Allow(r.Context(), s.Pool, action, email, r.Header.Get("X-Client-IP"))
+	if err != nil {
+		unavailable(w, r, err)
+		return false
+	}
+	if !ok {
+		fail(w, http.StatusTooManyRequests, "rate_limited", "Too many attempts. Wait 15 minutes and try again.")
+	}
+	return ok
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {

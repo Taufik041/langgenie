@@ -11,6 +11,7 @@ import (
 
 type Config struct {
 	ListenAddr     string        // LISTEN_ADDR
+	OpsAddr        string        // OPS_ADDR: health and metrics
 	DatabaseURL    string        // DATABASE_URL
 	BusURL         string        // BUS_URL
 	InternalToken  string        // INTERNAL_TOKEN: shared with the web server, guards /app/v1
@@ -26,6 +27,7 @@ type Config struct {
 func FromEnv() (Config, error) {
 	c := Config{
 		ListenAddr:    envOr("LISTEN_ADDR", ":8080"),
+		OpsAddr:       envOr("OPS_ADDR", ":9090"),
 		DatabaseURL:   os.Getenv("DATABASE_URL"),
 		BusURL:        os.Getenv("BUS_URL"),
 		InternalToken: os.Getenv("INTERNAL_TOKEN"),

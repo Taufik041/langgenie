@@ -53,8 +53,6 @@ func receive(w http.ResponseWriter, r *http.Request) (*upload, error) {
 	if t, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || t != "multipart/form-data" {
 		return u, errNotMultipart
 	}
-	// a slow upload may take minutes; one that never ends may not
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(uploadTimeout))
 	body := r.Body
 	r.Body = http.MaxBytesReader(w, body, maxForm)
 	err := u.read(r)
@@ -63,11 +61,14 @@ func receive(w http.ResponseWriter, r *http.Request) (*upload, error) {
 		err = errTooLarge
 	}
 	if errors.Is(err, errTooLarge) {
-		// closing with much unread data resets the connection, and the client never sees the 413
-		_, _ = io.CopyN(io.Discard, body, maxForm)
+		drain(body)
 	}
 	return u, err
 }
+
+// drain reads the rest of a refused upload, within reason. Closing with much of it unread resets the
+// connection, and the client never sees why it was refused.
+func drain(body io.Reader) { _, _ = io.CopyN(io.Discard, body, maxForm) }
 
 func (u *upload) read(r *http.Request) error {
 	form, err := r.MultipartReader()

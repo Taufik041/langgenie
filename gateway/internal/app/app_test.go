@@ -301,9 +301,12 @@ func TestSSEReconnectMissesNothingAndRepeatsNothing(t *testing.T) {
 				t.Errorf("public job.done: %v", p)
 			}
 		}
-		want := "job.created job.started audio.ready chunk.done job.done credit.charged"
-		if strings.Join(types, " ") != want {
-			t.Errorf("%d per connection: got %v", perConnection, types)
+		// the log is the reference: with two replicas a chunk.done can arrive after job.done, and is dropped
+		var logged string
+		_ = e.Pool.QueryRow(context.Background(), `SELECT string_agg(type, ' ' ORDER BY seq) FROM job_events
+			WHERE job_id = $1`, id).Scan(&logged)
+		if strings.Join(types, " ") != logged || !strings.HasSuffix(logged, "job.done credit.charged") {
+			t.Errorf("%d per connection: got %v, logged %s", perConnection, types, logged)
 		}
 	}
 }

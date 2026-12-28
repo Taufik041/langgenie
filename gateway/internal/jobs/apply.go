@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -15,6 +16,7 @@ import (
 	"github.com/Taufik041/langgenie/gateway/internal/bus"
 	"github.com/Taufik041/langgenie/gateway/internal/credits"
 	"github.com/Taufik041/langgenie/gateway/internal/events"
+	"github.com/Taufik041/langgenie/gateway/internal/metrics"
 )
 
 type donePayload struct {
@@ -43,7 +45,10 @@ func HandleEvent(ctx context.Context, pool *pgxpool.Pool, body []byte) error {
 		log.Printf("[jobs] dropped an unreadable event (%d bytes)", len(body))
 		return nil
 	}
-	err := apply(ctx, pool, ev)
+	before, err := apply(ctx, pool, ev)
+	if err == nil && before != nil {
+		observe(*before, ev.Type)
+	}
 	if !unusable(err) {
 		return err
 	}
@@ -81,8 +86,25 @@ func parse(ev bus.Event, into any) error {
 	return nil
 }
 
-func apply(ctx context.Context, pool *pgxpool.Pool, ev bus.Event) error {
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+// observe counts an event that changed a job. before is the job as it was.
+func observe(before Job, typ string) {
+	kind, age := metrics.Kind(before.Batch), time.Since(before.CreatedAt).Seconds()
+	switch {
+	case typ == events.JobStarted && before.Status == Queued:
+		metrics.QueueWaitSeconds.WithLabelValues(kind).Observe(age)
+	case typ == events.JobRetrying:
+		metrics.Retries.Inc()
+	case typ == events.JobDone:
+		metrics.JobSeconds.WithLabelValues(kind, Done).Observe(age)
+	case typ == events.JobFailed:
+		metrics.JobSeconds.WithLabelValues(kind, Failed).Observe(age)
+	}
+}
+
+// apply returns the job as it was before the event, or nil if the event changed nothing.
+func apply(ctx context.Context, pool *pgxpool.Pool, ev bus.Event) (*Job, error) {
+	var before *Job
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		job, err := lockUnfinished(ctx, tx, ev.JobID)
 		if err != nil || job == nil {
 			return err
@@ -95,6 +117,7 @@ func apply(ctx context.Context, pool *pgxpool.Pool, ev bus.Event) error {
 		if err != nil || !fresh {
 			return err
 		}
+		before = job
 		switch ev.Type {
 		case events.JobStarted:
 			_, err := transition(ctx, tx, job.ID, Running, Queued)
@@ -122,6 +145,7 @@ func apply(ctx context.Context, pool *pgxpool.Pool, ev bus.Event) error {
 		}
 		return badEvent(fmt.Sprintf("unknown type %q", ev.Type))
 	})
+	return before, err
 }
 
 // lockUnfinished holds the job's row for the transaction. It returns nil for a job that is finished
@@ -175,17 +199,23 @@ func markFailed(ctx context.Context, tx pgx.Tx, id string, p failedPayload) erro
 
 // Fail ends an unfinished job from the gateway's side.
 func Fail(ctx context.Context, pool *pgxpool.Pool, id, code, message string) error {
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	var before *Job
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		job, err := lockUnfinished(ctx, tx, id)
 		if err != nil || job == nil {
 			return err
 		}
+		before = job
 		p := failedPayload{Code: code, Message: message}
 		if _, err := events.Append(ctx, tx, id, "failed", events.JobFailed, p); err != nil {
 			return err
 		}
 		return markFailed(ctx, tx, id, p)
 	})
+	if err == nil && before != nil {
+		observe(*before, events.JobFailed)
+	}
+	return err
 }
 
 // HandleDead fails a job whose message the broker gave up on: it kept taking its worker down.

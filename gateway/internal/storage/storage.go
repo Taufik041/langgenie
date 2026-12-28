@@ -10,6 +10,7 @@ import (
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+	"github.com/minio/minio-go/v7/pkg/lifecycle"
 
 	"github.com/Taufik041/langgenie/gateway/internal/config"
 )
@@ -67,6 +68,21 @@ func (s *Store) EnsureBucket(ctx context.Context) error {
 }
 
 func (s *Store) ensureBucket(ctx context.Context) error {
+	if err := s.createBucket(ctx); err != nil {
+		return err
+	}
+	// audio is deleted a day after its job ends. This catches a file whose gateway died before it
+	// could store the job; a job and its day are over well within three.
+	rules := lifecycle.NewConfiguration()
+	rules.Rules = []lifecycle.Rule{{ID: "forgotten-audio", Status: "Enabled",
+		RuleFilter: lifecycle.Filter{Prefix: "audio/"}, Expiration: lifecycle.Expiration{Days: 3}}}
+	if err := s.client.SetBucketLifecycle(ctx, s.bucket, rules); err != nil {
+		log.Printf("[storage] could not set the bucket's expiry rule: %v", err)
+	}
+	return nil
+}
+
+func (s *Store) createBucket(ctx context.Context) error {
 	exists, err := s.client.BucketExists(ctx, s.bucket)
 	if err != nil || exists {
 		return err

@@ -5,7 +5,7 @@ import time
 
 import httpx
 
-from worker import bus, models
+from worker import bus, models, ops
 from worker.audio import RATE, decode, is_silent, split
 from worker.errors import BadAudio, Permanent, Temporary
 
@@ -74,7 +74,8 @@ async def run(http, cfg, job, publish):
     await publish(bus.started(job))
     with tempfile.TemporaryFile() as file:
         await download(http, job["audio_url"], file)
-        samples = await decode(file)
+        with ops.DECODE_SECONDS.time():
+            samples = await decode(file)
     segments, used = await transcribe_chunks(http, cfg, job, samples, publish)
     spoken = [s for s in segments if s["text"]]
     await publish(bus.done(job, models.join(s["text"] for s in spoken), spoken, duration_ms(samples),
@@ -89,17 +90,22 @@ async def handle(http, cfg, job, publish, retry):
         await run(http, cfg, job, publish)
     except BadAudio as e:
         print(f"[worker] {name}: {e.code}", flush=True)
+        ops.JOBS.labels("bad_audio").inc()
         await publish(bus.failed(job, e.code, e.message))
     except Permanent as e:
         print(f"[worker] {name}: {e}", flush=True)
+        ops.JOBS.labels("failed").inc()
         await publish(bus.failed(job, "inference_failed", FAILED))
     except Temporary as e:
         if job["attempt"] >= bus.MAX_ATTEMPTS:
             print(f"[worker] {name}: {e}; giving up", flush=True)
+            ops.JOBS.labels("failed").inc()
             await publish(bus.failed(job, "inference_failed", FAILED))
         else:
             print(f"[worker] {name}: {e}; trying again later", flush=True)
+            ops.JOBS.labels("retried").inc()
             await publish(bus.retrying(job, str(e)))
             await retry(job)
     else:
+        ops.JOBS.labels("done").inc()
         print(f"[worker] {name}: done in {time.monotonic() - began:.1f}s", flush=True)

@@ -131,7 +131,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, n New) (Job, bool, error) {
 		if job, err = Replay(ctx, tx, n); !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		if err := ws.admit(ctx, tx, n); err != nil {
+		if err := ws.admit(ctx, tx, &n.Batch); err != nil {
 			return err
 		}
 		deadline := Deadline
@@ -157,27 +157,6 @@ func Create(ctx context.Context, pool *pgxpool.Pool, n New) (Job, bool, error) {
 		return err
 	})
 	return job, created && err == nil, err
-}
-
-type workspace struct {
-	id           string
-	plan         string
-	balanceMicro int64
-}
-
-// lockWorkspace makes a workspace's new jobs take turns, so each one counts those before it.
-func lockWorkspace(ctx context.Context, tx pgx.Tx, id string) (workspace, error) {
-	ws := workspace{id: id}
-	err := tx.QueryRow(ctx, `SELECT plan, balance_micro FROM workspaces WHERE id = $1 FOR UPDATE`, id).
-		Scan(&ws.plan, &ws.balanceMicro)
-	return ws, err
-}
-
-func (ws workspace) admit(ctx context.Context, tx pgx.Tx, n New) error {
-	if ws.balanceMicro <= 0 {
-		return ErrInsufficientCredits
-	}
-	return nil
 }
 
 // transition moves a job to a status only from one of allowedFrom, and reports whether it moved.

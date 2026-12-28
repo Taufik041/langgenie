@@ -25,6 +25,7 @@ class Config:
     batch_concurrency: int = 1  # async jobs at once: separate, so they never hold up the others
     chunk_concurrency: int = 3  # chunks of one job sent to the model at once
     model_timeout: float = 300  # seconds for one model call
+    ops_port: int = 9091        # health and metrics
 
 
 def from_env() -> Config:
@@ -45,6 +46,7 @@ def from_env() -> Config:
         batch_concurrency=int(_get("WORKER_BATCH_CONCURRENCY", Config.batch_concurrency)),
         chunk_concurrency=int(_get("CHUNK_CONCURRENCY", Config.chunk_concurrency)),
         model_timeout=float(_get("MODEL_TIMEOUT_SECONDS", Config.model_timeout)),
+        ops_port=int(_get("OPS_PORT", Config.ops_port)),
     )
     check(c)
     return c

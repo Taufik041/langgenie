@@ -2,16 +2,17 @@
 import asyncio
 import logging
 import signal
+import time
 from contextlib import suppress
 
 import httpx
 from aio_pika import connect_robust
 from aio_pika.exceptions import AMQPError, ChannelInvalidStateError
 
-from worker import bus, config, job
+from worker import bus, config, job, ops
 
 RECONNECT_MAX = 30  # seconds between first-connect attempts, at most
-CONFIRM_SECONDS = 30
+PUBLISH_SECONDS = 30
 BUS_ERRORS = (AMQPError, ChannelInvalidStateError, ConnectionError, TimeoutError)
 
 
@@ -38,6 +39,20 @@ class Worker:
         self.tasks = set()
         self.consumers = []
         self.out = None
+        self.connected = asyncio.Event()
+        conn.reconnect_callbacks.add(self.on_reconnect)
+        conn.close_callbacks.add(self.on_close)
+
+    def on_reconnect(self, *_):
+        print("[worker] bus connection is back", flush=True)
+        self.connected.set()
+
+    def on_close(self, *_):
+        print("[worker] bus connection closed", flush=True)
+        self.connected.clear()
+
+    def ready(self):
+        return self.connected.is_set() and bool(self.consumers)
 
     async def start(self):
         self.out = await self.conn.channel(publisher_confirms=True, on_return_raises=True)
@@ -54,20 +69,29 @@ class Worker:
 
             self.consumers.append((queue, await queue.consume(on_message)))
             print(f"[worker] consuming {name}, up to {slots} at once", flush=True)
+        self.connected.set()
 
     async def stop(self):
         """Take no more jobs, and finish the current ones."""
-        for queue, tag in self.consumers:
+        consumers, self.consumers = self.consumers, []
+        for queue, tag in consumers:
             await queue.cancel(tag)
         while self.tasks:
             print(f"[worker] stopping: finishing {len(self.tasks)} job(s)", flush=True)
             await asyncio.wait(self.tasks)
 
     async def send(self, exchange, key, body):
-        try:
-            await exchange.publish(bus.message(body), routing_key=key, timeout=CONFIRM_SECONDS)
-        except BUS_ERRORS as e:
-            raise BusLost(type(e).__name__) from None
+        """Publish, waiting out a reconnect. Giving up at once would hand the job back to a broker
+        that delivers it again at once, until its delivery limit fails a job that did no harm."""
+        deadline = time.monotonic() + PUBLISH_SECONDS
+        while True:
+            try:
+                await exchange.publish(bus.message(body), routing_key=key, timeout=PUBLISH_SECONDS)
+                return
+            except BUS_ERRORS as e:
+                if time.monotonic() > deadline:
+                    raise BusLost(type(e).__name__) from None
+                await asyncio.sleep(1)
 
     async def publish(self, event):
         await self.send(self.out.default_exchange, bus.EVENTS_QUEUE, event)
@@ -102,6 +126,8 @@ class Worker:
 async def main():
     cfg = config.from_env()
     logging.getLogger("httpx").setLevel(logging.WARNING)  # it logs every URL, and ours are signed
+    for name in ("aio_pika", "aiormq"):  # a traceback for every failed reconnect; Worker says it in a line
+        logging.getLogger(name).setLevel(logging.CRITICAL)
     stop = asyncio.Event()
     for s in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(s, stop.set)
@@ -110,9 +136,11 @@ async def main():
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(cfg.model_timeout, connect=10)) as http:
             worker = Worker(cfg, conn, http)
+            serving = asyncio.create_task(ops.serve(cfg.ops_port, worker.ready))
             await worker.start()
             await stop.wait()
             await worker.stop()
+            serving.cancel()
     finally:
         await conn.close()
 

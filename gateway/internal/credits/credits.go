@@ -32,12 +32,14 @@ func Charge(ctx context.Context, tx pgx.Tx, workspaceID, jobID string, amountMic
 }
 
 func add(ctx context.Context, tx pgx.Tx, workspaceID, kind string, amountMicro int64, jobID *string) error {
-	if _, err := tx.Exec(ctx, `INSERT INTO credit_ledger (workspace_id, kind, amount_micro, job_id)
-		VALUES ($1, $2, $3, $4)`, workspaceID, kind, amountMicro, jobID); err != nil {
+	// the balance first: the ledger's foreign key takes a weak lock on the workspace, and two
+	// transactions that both hold it and then want the row would wait for each other
+	if _, err := tx.Exec(ctx, `UPDATE workspaces SET balance_micro = balance_micro + $2 WHERE id = $1`,
+		workspaceID, amountMicro); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `UPDATE workspaces SET balance_micro = balance_micro + $2 WHERE id = $1`,
-		workspaceID, amountMicro)
+	_, err := tx.Exec(ctx, `INSERT INTO credit_ledger (workspace_id, kind, amount_micro, job_id)
+		VALUES ($1, $2, $3, $4)`, workspaceID, kind, amountMicro, jobID)
 	return err
 }
 

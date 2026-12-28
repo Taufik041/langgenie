@@ -90,7 +90,10 @@ func (s *Server) getRequest(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-const keepAlive = 15 * time.Second
+const (
+	keepAlive   = 15 * time.Second
+	eventStream = "text/event-stream; charset=utf-8"
+)
 
 // streamEvents replays the job's log after Last-Event-ID, then follows it until the job ends.
 func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
@@ -131,7 +134,7 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			h := w.Header()
-			h.Set("Content-Type", "text/event-stream; charset=utf-8")
+			h.Set("Content-Type", eventStream)
 			h.Set("Cache-Control", "no-store")
 			h.Set("X-Accel-Buffering", "no")
 			w.WriteHeader(http.StatusOK)

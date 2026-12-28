@@ -48,10 +48,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /app/v1/requests/{id}", s.withSession(s.getRequest))
 	mux.HandleFunc("GET /app/v1/requests/{id}/events", s.withSession(s.streamEvents))
 
+	s.health(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "not_found", "No such endpoint.")
 	})
-	return mux
+	return measured(mux)
 }
 
 func respond(w http.ResponseWriter, status int, body any) {

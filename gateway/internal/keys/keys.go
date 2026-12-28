@@ -60,7 +60,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, workspaceID, name string) (
 	k := Key{ID: ids.New("key"), Name: cleanName(name), Prefix: secret[:shownPrefix]}
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		// the lock makes parallel creates count one after the other
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE`, workspaceID); err != nil {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE`, workspaceID); err != nil {
 			return err
 		}
 		var active int

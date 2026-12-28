@@ -4,6 +4,7 @@ name: langgenie
 services:
   postgres:
     image: postgres:17-alpine
+    command: ["postgres", "-c", "max_connections=300"] # the tests run many gateways at once
     environment:
       POSTGRES_USER: langgenie
       POSTGRES_PASSWORD: langgenie

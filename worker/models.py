@@ -1,8 +1,10 @@
 """The model client: an OpenAI-compatible speech API, and the model server's text translation."""
+import time
 from dataclasses import dataclass
 
 import httpx
 
+from worker import ops
 from worker.audio import RATE, split, to_wav
 from worker.errors import Permanent, Temporary
 
@@ -17,6 +19,16 @@ class Output:
 
 
 async def call(http, url, **request) -> dict:
+    name, began, ok = url.rsplit("/", 1)[1], time.monotonic(), False
+    try:
+        body = await post(http, url, **request)
+        ok = True
+        return body
+    finally:
+        ops.MODEL_SECONDS.labels(name, ok).observe(time.monotonic() - began)
+
+
+async def post(http, url, **request) -> dict:
     try:
         r = await http.post(url, **request)
     except httpx.TimeoutException:

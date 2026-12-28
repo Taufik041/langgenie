@@ -20,9 +20,16 @@ const migrationLock = 7265726501 // any constant, the same in every replica
 
 // Open connects, waiting while Postgres comes up.
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
-	pool, err := pgxpool.New(ctx, url)
+	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, fmt.Errorf("DATABASE_URL: %w", err)
+	}
+	if !strings.Contains(url, "pool_max_conns=") {
+		cfg.MaxConns = 10 // pgx's default follows the number of cores, which says nothing about Postgres
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
 	}
 	for attempt := 1; ; attempt++ {
 		err = pool.Ping(ctx)
