@@ -1,0 +1,79 @@
+"""The model client: an OpenAI-compatible speech API, and the model server's text translation."""
+from dataclasses import dataclass
+
+import httpx
+
+from worker.audio import RATE, split, to_wav
+from worker.errors import Permanent, Temporary
+
+SHORTEST_SPLIT = 4  # seconds: below this, running out of room is the model looping, not dense speech
+
+
+@dataclass(frozen=True)
+class Output:
+    text: str
+    model: str
+    revision: str
+
+
+async def call(http, url, **request) -> dict:
+    try:
+        r = await http.post(url, **request)
+    except httpx.TimeoutException:
+        raise Temporary("model_timeout") from None
+    except httpx.TransportError:
+        raise Temporary("model_unavailable") from None
+    if r.status_code == 429 or r.status_code >= 500:
+        raise Temporary("model_unavailable")
+    if r.status_code != 200:
+        raise Permanent(f"the model server answered {r.status_code}: {r.text[:300]}")
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+        raise Permanent("the model server's answer has no text")
+    return body
+
+
+async def speech(http, cfg, samples, endpoint) -> Output:
+    """One chunk through the speech model. Whisper has a fixed number of tokens for its answer, and
+    scripts it spells out in bytes, like Odia, can use them up before the chunk ends. When the
+    server says so, the chunk is run again as two."""
+    data = {"model": cfg.asr_model, "response_format": "json"}
+    if cfg.asr_language:
+        data["language"] = cfg.asr_language
+    body = await call(http, f"{cfg.asr_url}/audio/{endpoint}", data=data,
+                      files={"file": ("chunk.wav", to_wav(samples), "audio/wav")})
+    out = Output(body["text"].replace("\x00", "").strip(), body.get("model") or cfg.asr_model,
+                 body.get("revision") or cfg.asr_revision)
+    seconds = len(samples) / RATE
+    if not body.get("truncated") or seconds < SHORTEST_SPLIT:
+        return out
+    cut = split(samples, seconds * 0.35, seconds * 0.65)[0][1]
+    parts = [await speech(http, cfg, half, endpoint) for half in (samples[:cut], samples[cut:])]
+    return Output(join(p.text for p in parts), out.model, out.revision)
+
+
+async def translate_text(http, cfg, text) -> Output:
+    body = await call(http, f"{cfg.mt_url}/text/translate", json={
+        "model": cfg.mt_model, "text": text, "source_lang": cfg.mt_source_lang, "target_lang": cfg.mt_target_lang})
+    return Output(body["text"].replace("\x00", "").strip(), body.get("model") or cfg.mt_model,
+                  body.get("revision") or "")
+
+
+async def process(http, cfg, samples, task) -> Output:
+    """One chunk's text for a task, and exactly which model or models produced it."""
+    if task == "transcribe":
+        return await speech(http, cfg, samples, "transcriptions")
+    if cfg.translate_mode == "direct":
+        return await speech(http, cfg, samples, "translations")
+    heard = await speech(http, cfg, samples, "transcriptions")
+    if not heard.text:
+        return heard
+    said = await translate_text(http, cfg, heard.text)
+    return Output(said.text, f"{heard.model} + {said.model}", f"{heard.revision} + {said.revision}")
+
+
+def join(texts) -> str:
+    return " ".join(t for t in texts if t)

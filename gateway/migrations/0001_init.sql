@@ -52,7 +52,7 @@ CREATE TABLE jobs (
     request_hash     bytea NOT NULL,
     duration_ms      bigint,
     transcript       text,
-    segments         jsonb,
+    segments         json, -- not jsonb, which would reorder the keys
     engine_model     text,
     engine_revision  text,
     error_code       text,
@@ -73,7 +73,7 @@ CREATE TABLE job_events (
     ts      timestamptz NOT NULL DEFAULT now(),
     key     text NOT NULL,
     type    text NOT NULL,
-    payload jsonb NOT NULL,
+    payload json NOT NULL,
     PRIMARY KEY (job_id, seq),
     UNIQUE (job_id, key)
 );
