@@ -8,6 +8,8 @@ SECONDS = (.1, .25, .5, 1, 2.5, 5, 10, 20, 40, 80, 160, 300)
 MODEL_SECONDS = Histogram("langgenie_model_seconds", "Time of one call to a model server.", ["call", "ok"],
                           buckets=SECONDS)
 DECODE_SECONDS = Histogram("langgenie_decode_seconds", "Time to decode an upload.", buckets=SECONDS)
+CUT_OFF = Counter("langgenie_cut_off_answers", "Answers that ran out of room: split and run again, or kept.",
+                  ["action"])
 JOBS = Counter("langgenie_worker_jobs", "Attempts at jobs, by how they ended.", ["ending"])
 
 

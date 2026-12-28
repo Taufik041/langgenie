@@ -103,9 +103,10 @@ The longer version is in [docs/architecture.md](docs/architecture.md).
   dead-lettered after a few deliveries, and the gateway marks it failed.
 - **The model is configuration.** No model name or language token is in the code. Each finished job
   records the exact model and revision that produced it.
-- **No text lost to the model's output limit.** Whisper writes at most 448 tokens and spells Odia
-  out in bytes, so dense speech can fill that before a chunk ends. Chunks are kept short, and when
-  one still runs out of room it is split and run again.
+- **Cut-off answers are noticed.** Whisper writes at most 448 tokens and spells Odia out in bytes, so
+  dense speech can fill that before a chunk ends. Chunks are kept short, and one that still runs out
+  of room is split and run again, down to about four seconds. Both the bundled server and vLLM report
+  this; a server that doesn't is refused, rather than risk text going missing unseen.
 - **Tested against the real thing.** The bus, the event log and billing are tested on real
   Postgres, RabbitMQ and object storage, with several gateways at once and the race detector on.
 

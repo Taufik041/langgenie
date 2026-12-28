@@ -18,12 +18,28 @@ DIRECT = Config(bus_url="", asr_url="http://asr/v1", asr_model="me/whisper", asr
                 translate_mode="direct")
 
 
+def vllm(*parts, ending="stop"):
+    """A streamed answer, framed as vLLM's speech endpoints frame it."""
+    choices = [{"delta": {"content": p}} for p in parts] + [{"delta": {"content": ""}, "finish_reason": ending}]
+    if ending is None:
+        choices.pop()
+    events = [json.dumps({"object": "transcription.chunk", "model": "me/whisper", "choices": [c]}, ensure_ascii=False)
+              for c in choices]
+    return stream(*events, "[DONE]")
+
+
+def stream(*events):
+    return httpx.Response(200, headers={"content-type": "text/event-stream; charset=utf-8"},
+                          content="".join(f"data: {e}\n\n" for e in events).encode())
+
+
 class World:
     """Storage and the model server, and everything the worker publishes."""
 
     def __init__(self, samples, answer=None, storage=200):
         self.audio = audio.to_wav(samples)
-        self.answer = answer or (lambda path, s: {"text": f"t{s:.0f}", "model": "me/whisper", "revision": "r"})
+        self.answer = answer or (lambda path, s: {"text": f"t{s:.0f}", "truncated": False, "model": "me/whisper",
+                                                   "revision": "r"})
         self.storage = storage
         self.calls, self.events, self.retries = [], [], []
 
@@ -75,7 +91,7 @@ async def test_translate_cascade_and_direct():
     assert [path for path, _ in world.calls] == ["/v1/audio/transcriptions", "/v1/text/translate"]
     assert (last["transcript"], last["model"], last["revision"]) == ("EN t3", "me/whisper + me/nllb", "r + n")
 
-    world = World(tone(3), lambda path, s: {"text": "hello"})  # a plain OpenAI answer, as vLLM gives
+    world = World(tone(3), lambda path, s: vllm(" hel", "lo"))
     _, last = await world.run(DIRECT, task="translate")
     assert [path for path, _ in world.calls] == ["/v1/audio/translations"]
     assert b'name="language"\r\n\r\nbn' in world.calls[0][1]
@@ -88,6 +104,34 @@ async def test_a_chunk_the_model_has_no_room_for_is_split():
     assert len(world.calls) >= 3
     assert sum(map(int, last["transcript"].split())) == pytest.approx(9, abs=1)
     assert [(s["start"], s["end"]) for s in last["segments"]] == [(0, 9)]
+
+
+async def test_vllm_running_out_of_room_is_noticed():
+    world = World(tone(9), lambda path, s: vllm(f"{s:.0f}", ending="length" if s > 5 else "stop"))
+    _, last = await world.run()
+    assert b'name="stream"\r\n\r\ntrue' in world.calls[0][1]
+    assert len(world.calls) >= 3
+    assert sum(map(int, last["transcript"].split())) == pytest.approx(9, abs=1)
+
+
+async def test_a_stream_is_put_together_exactly():
+    _, last = await World(tone(3), lambda path, s: vllm(" ନମ", "ସ୍କାର\u2028 data: [DONE]")).run()
+    assert last["transcript"] == "ନମସ୍କାର\u2028 data: [DONE]"
+
+
+@pytest.mark.parametrize("answer", [
+    lambda: vllm("half an ans", ending=None), lambda: vllm("half", ending="abort"), lambda: stream(),
+    lambda: stream('{"error": {"message": "engine died", "code": 500}}', "[DONE]")])
+async def test_a_stream_that_breaks_off_is_retried(answer):
+    world = World(tone(3), lambda path, s: answer())
+    assert (await world.run())[0][-1] == "job.retrying"
+
+
+async def test_a_server_that_cannot_say_if_it_was_cut_off_is_refused(capsys):
+    types, last = await World(tone(3), lambda path, s: {"text": "maybe not all of it"}).run()
+    assert types[-1] == "job.failed" and last["code"] == "inference_failed"
+    out = capsys.readouterr().out
+    assert "finish_reason" in out and "maybe" not in out
 
 
 async def test_a_model_that_loops_does_not_split_forever():

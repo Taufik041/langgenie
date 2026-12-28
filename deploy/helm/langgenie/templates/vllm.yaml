@@ -41,6 +41,10 @@ spec:
         readinessProbe:
           httpGet: { path: /health, port: 8080 }
         resources: {{- toYaml .Values.vllm.resources | nindent 10 }}
+        volumeMounts:
+          - { name: shm, mountPath: /dev/shm }
+    volumes:
+      - { name: shm, emptyDir: { medium: Memory, sizeLimit: 2Gi } } # the default 64 MB is too little for vLLM
 ---
 # KServe's own Service can be headless, where the port isn't mapped; this one is the same everywhere.
 apiVersion: v1

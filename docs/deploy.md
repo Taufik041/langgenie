@@ -85,7 +85,7 @@ build one that has them:
 
 ```bash
 docker build -t langgenie-vllm -f infra/vllm.Dockerfile infra
-docker run --gpus all -p 8000:8000 langgenie-vllm <model>
+docker run --gpus all --ipc=host -p 8000:8000 langgenie-vllm <model>   # it needs shared memory
 ```
 
 Then set `ASR_URL=http://<host>:8000/v1`. On Kubernetes with [KServe](https://kserve.github.io),
@@ -97,8 +97,9 @@ Two differences from the bundled server matter for Odia:
 - **vLLM always gives Whisper a language token.** With none set, it detects one, and it can only pick
   a language Whisper has. A model tuned without a language token, like the default one, can then
   answer in another language or script. Use a model tuned with a token, and name it in `ASR_LANGUAGE`.
-- **It doesn't say when an answer was cut off.** Keep chunks short (`CHUNK_MAX_SECONDS=10`) unless
-  your model has its own Odia vocabulary.
+- **It doesn't retry a poor answer in a stream.** vLLM can redo an answer that looks wrong at a higher
+  temperature, but not in a streamed one, and the worker asks for streams because only they say when
+  an answer was cut off.
 
 ## Running it
 

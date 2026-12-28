@@ -131,8 +131,12 @@ speech model for English.
 
 - **Chunk length.** Whisper answers with at most 448 tokens. Its vocabulary has no Odia, so each
   letter takes several, and about ten seconds of fast speech fill the answer up. The default is 6 to
-  10 seconds a chunk. The bundled server also says when an answer was cut off (`truncated`), and the
-  worker then splits that chunk and runs it again.
+  10 seconds a chunk. When an answer was cut off, the worker splits that chunk and runs it again.
+- **Knowing it was cut off.** The bundled server says so with `truncated`. vLLM says so only in a
+  streamed answer, with `finish_reason: "length"`, so the worker always asks for a stream. A server
+  that gives neither is refused: the job fails, and the worker's log says why. Below four seconds a
+  full answer means the model is repeating itself, so the worker keeps what it wrote, logs it and
+  counts it (`langgenie_cut_off_answers_total{action="kept"}`).
 - **Language.** Whisper has no Odia token either. Some fine-tunes were trained with another
   language's token, and some with none. With `ASR_LANGUAGE` empty, the bundled server uses what the
   model's own configuration says. A wrong token gives text in another script.

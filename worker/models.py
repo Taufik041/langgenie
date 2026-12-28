@@ -1,4 +1,5 @@
 """The model client: an OpenAI-compatible speech API, and the model server's text translation."""
+import json
 import time
 from dataclasses import dataclass
 
@@ -40,7 +41,8 @@ async def post(http, url, **request) -> dict:
     if r.status_code != 200:
         raise Permanent(f"the model server answered {r.status_code}: {r.text[:300]}")
     try:
-        body = r.json()
+        streamed = r.headers.get("content-type", "").startswith("text/event-stream")
+        body = read_stream(r.text) if streamed else r.json()
     except ValueError:
         body = None
     if not isinstance(body, dict) or not isinstance(body.get("text"), str):
@@ -48,20 +50,52 @@ async def post(http, url, **request) -> dict:
     return body
 
 
+def read_stream(text) -> dict:
+    """A streamed answer, put together. vLLM says why it stopped only in these: "length" when the
+    model ran out of room. An answer that broke off, or was aborted, is no answer."""
+    parts, endings = [], set()
+    for line in text.split("\n"):  # not splitlines: that also cuts at characters JSON leaves as they are
+        data = line.removeprefix("data:").strip()
+        if data == line.strip() or data == "[DONE]":
+            continue
+        event = json.loads(data)
+        if event.get("error"):
+            raise Temporary("model_unavailable")
+        for choice in event.get("choices", []):
+            parts.append(choice.get("delta", {}).get("content") or "")
+            endings.add(choice.get("finish_reason"))
+    endings.discard(None)
+    if not endings or endings - {"stop", "length"}:
+        raise Temporary("model_unavailable")
+    return {"text": "".join(parts), "truncated": "length" in endings}
+
+
 async def speech(http, cfg, samples, endpoint) -> Output:
     """One chunk through the speech model. Whisper has a fixed number of tokens for its answer, and
     scripts it spells out in bytes, like Odia, can use them up before the chunk ends. When the
-    server says so, the chunk is run again as two."""
-    data = {"model": cfg.asr_model, "response_format": "json"}
+    server says so, the chunk is run again as two. A server that can't say is refused, because the
+    text it cut off would be missing without a trace.
+
+    stream is for vLLM, which only says so in a stream. The bundled server ignores it."""
+    data = {"model": cfg.asr_model, "response_format": "json", "stream": "true"}
     if cfg.asr_language:
         data["language"] = cfg.asr_language
     body = await call(http, f"{cfg.asr_url}/audio/{endpoint}", data=data,
                       files={"file": ("chunk.wav", to_wav(samples), "audio/wav")})
+    if "truncated" not in body:
+        raise Permanent("the speech server doesn't say whether its answers are complete: it must send "
+                        "finish_reason in a stream, as vLLM does, or truncated, as the bundled server does")
     out = Output(body["text"].replace("\x00", "").strip(), body.get("model") or cfg.asr_model,
                  body.get("revision") or cfg.asr_revision)
     seconds = len(samples) / RATE
-    if not body.get("truncated") or seconds < SHORTEST_SPLIT:
+    if not body["truncated"]:
         return out
+    if seconds < SHORTEST_SPLIT:
+        ops.CUT_OFF.labels("kept").inc()
+        print(f"[worker] the model filled its whole answer with {seconds:.1f}s of audio; keeping what it wrote",
+              flush=True)
+        return out
+    ops.CUT_OFF.labels("split").inc()
     cut = split(samples, seconds * 0.35, seconds * 0.65)[0][1]
     parts = [await speech(http, cfg, half, endpoint) for half in (samples[:cut], samples[cut:])]
     return Output(join(p.text for p in parts), out.model, out.revision)
