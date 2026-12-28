@@ -13,6 +13,7 @@ from worker import bus, config, job, ops
 
 RECONNECT_MAX = 30  # seconds between first-connect attempts, at most
 PUBLISH_SECONDS = 30
+GOODBYE_SECONDS = 5  # for telling the bus we are leaving: it may be gone
 BUS_ERRORS = (AMQPError, ChannelInvalidStateError, ConnectionError, TimeoutError)
 
 
@@ -33,11 +34,30 @@ async def connect(url):
             delay = min(delay * 2, RECONNECT_MAX)
 
 
+async def unless(stop, work):
+    """The result of work, or None if stop comes first."""
+    task, stopped = asyncio.ensure_future(work), asyncio.create_task(stop.wait())
+    await asyncio.wait({task, stopped}, return_when=asyncio.FIRST_COMPLETED)
+    stopped.cancel()
+    if task.done():
+        return task.result()
+    task.cancel()
+    await asyncio.wait({task})
+    return None
+
+
+async def goodbye(leaving):
+    """Without a connection these wait for the next one, which may never come."""
+    with suppress(*BUS_ERRORS):
+        await asyncio.wait_for(leaving, GOODBYE_SECONDS)
+
+
 class Worker:
     def __init__(self, cfg, conn, http):
         self.cfg, self.conn, self.http = cfg, conn, http
         self.tasks = set()
         self.consumers = []
+        self.stopping = False
         self.out = None
         self.connected = asyncio.Event()
         conn.reconnect_callbacks.add(self.on_reconnect)
@@ -63,6 +83,8 @@ class Worker:
             queue = await ch.declare_queue(name, durable=True, arguments=bus.QUEUES[name])
 
             async def on_message(msg, queue_name=name):
+                if self.stopping:
+                    return  # not acked, so it goes to another worker when we disconnect
                 task = asyncio.create_task(self.take(msg, queue_name))
                 self.tasks.add(task)
                 task.add_done_callback(self.tasks.discard)
@@ -73,9 +95,9 @@ class Worker:
 
     async def stop(self):
         """Take no more jobs, and finish the current ones."""
+        self.stopping = True
         consumers, self.consumers = self.consumers, []
-        for queue, tag in consumers:
-            await queue.cancel(tag)
+        await asyncio.gather(*(goodbye(queue.cancel(tag)) for queue, tag in consumers))
         while self.tasks:
             print(f"[worker] stopping: finishing {len(self.tasks)} job(s)", flush=True)
             await asyncio.wait(self.tasks)
@@ -132,17 +154,20 @@ async def main():
     for s in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(s, stop.set)
     print(f"[worker] speech model {cfg.asr_model}, translation {cfg.translate_mode}", flush=True)
-    conn = await connect(cfg.bus_url)
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(cfg.model_timeout, connect=10)) as http:
-            worker = Worker(cfg, conn, http)
-            serving = asyncio.create_task(ops.serve(cfg.ops_port, worker.ready))
-            await worker.start()
-            await stop.wait()
-            await worker.stop()
-            serving.cancel()
-    finally:
-        await conn.close()
+    worker = None
+    serving = asyncio.create_task(ops.serve(cfg.ops_port, lambda: worker is not None and worker.ready()))
+    conn = await unless(stop, connect(cfg.bus_url))
+    if conn is not None:
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(cfg.model_timeout, connect=10)) as http:
+                worker = Worker(cfg, conn, http)
+                await unless(stop, worker.start())
+                await stop.wait()
+                await worker.stop()
+        finally:
+            await goodbye(conn.close())
+    serving.cancel()
+    print("[worker] stopped", flush=True)
 
 
 if __name__ == "__main__":
