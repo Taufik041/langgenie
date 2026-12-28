@@ -40,6 +40,11 @@ parallel and leave your data alone. The Python tests use stand-in models and dow
 `scripts/smoke.sh [audio file]` goes through the real API: it signs up, makes a key, and prints a
 transcript and a translation. `GATEWAY_URL` and `INTERNAL_TOKEN` point it at another gateway.
 
+`scripts/restart_test/run.py` restarts RabbitMQ and Postgres while requests pour in, then checks that
+every accepted job finished and was charged exactly once. It takes a minute or two, uses a
+stand-in model, and runs in a Compose project of its own, so it can run next to your local stack and
+leaves nothing behind. It needs only Docker and Python 3.
+
 ## Settings
 
 The model settings are explained in [`.env.example`](../.env.example). The rest:
@@ -70,7 +75,8 @@ without RabbitMQ, because it can still accept jobs.
 
 Worth an alert: `langgenie_outbox_age_seconds` (jobs aren't reaching the bus),
 `langgenie_job_queue_wait_seconds` (too few workers), `langgenie_job_retries_total` and
-`langgenie_model_seconds` (the model server is struggling).
+`langgenie_model_seconds` (the model server is struggling), and
+`langgenie_cut_off_answers_total` (many `split`: the chunks are too long for the model).
 
 ## Changing things
 

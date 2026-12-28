@@ -1,0 +1,16 @@
+# Changes to docker-compose.yml for run.py: a stand-in model, two workers, and a free port, so it
+# doesn't clash with the local stack.
+services:
+  postgres: { ports: !reset [] }
+  rabbitmq: { ports: !reset [] }
+  minio: { ports: !reset [] }
+  gateway:
+    ports: !override ["127.0.0.1::8080"]
+  worker:
+    deploy: { replicas: 2 }
+  model:
+    build: !reset null
+    image: python:3.12-slim
+    command: ["python", "/model.py"]
+    volumes: !override ["./scripts/restart_test/model.py:/model.py:ro"]
+    healthcheck: !reset null
